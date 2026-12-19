@@ -43,7 +43,7 @@ static int g_font_ready = 0;
 
 int qnav_hud_init_font(void) {
     if (g_font_ready) return 1;
-    if (stbtt_InitFont(&g_font, g_roboto_ttf, 0)) {
+    if (stbtt_InitFont(&g_font, QNAV_ROBOTO_TTF, stbtt_GetFontOffsetForIndex(QNAV_ROBOTO_TTF, 0))) {
         g_font_ready = 1;
         return 1;
     }

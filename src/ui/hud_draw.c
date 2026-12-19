@@ -5,7 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 
-/* GTA VI / Vice City category accents matching native HUD palette */
+/* Sleek Vice City / GTA VI category neon accents */
 static const struct hq_rgb TAB_ACCENTS[5] = {
     { 255,  77, 166 }, /* 0: Quick       (Vice Pink — matches native mission markers) */
     {  47, 228, 255 }, /* 1: Auto        (Electric Cyan) */
@@ -41,209 +41,193 @@ const char *qnav_hud_tab_title(int preset) {
 }
 
 /* =========================================================================
- * 1) Static 512x512 5-wedge obsidian glass wheel (rotates smoothly on GPU)
+ * 1) Static 1024x1024 slender translucent smoked-glass 5-wedge wheel
  * ========================================================================= */
 void qnav_hud_draw_wheel_base(uint32_t *buf, uint32_t w, uint32_t h) {
-    if (!buf || w < 256 || h < 256) return;
+    if (!buf || w < 512 || h < 512) return;
     memset(buf, 0, (size_t)w * (size_t)h * 4u);
 
     float cx = (float)w * 0.5f;
     float cy = (float)h * 0.5f;
-    float sc = (float)w / 512.0f;
+    float sc = (float)w / 1024.0f;
 
-    /* Soft ambient drop shadow behind the wheel so it pops over bright streets */
-    hq_draw_radial_glow(buf, w, h, cx, cy, 250.0f * sc, HQ_COL_SHADOW, 0.34f);
+    /* Whisper-soft ambient shadow for airy depth without looking heavy */
+    hq_draw_radial_glow(buf, w, h, cx, cy, 496.0f * sc, HQ_COL_SHADOW, 0.18f);
 
-    /* 5 separated curved obsidian-glass wedges with clean 5.5 deg transparent gaps */
-    const float r_in      = 148.0f * sc;
-    const float r_out     = 236.0f * sc;
+    /* 5 slender curved smoked-glass wedges with clean 7.0 deg transparent gaps */
+    const float r_in      = 328.0f * sc;
+    const float r_out     = 468.0f * sc;
     const float step      = (2.0f * HQ_PI) / 5.0f;
-    const float gap_rad   = (5.5f * HQ_PI) / 180.0f;
+    const float gap_rad   = (7.0f * HQ_PI) / 180.0f;
     const float half_span = (step - gap_rad) * 0.5f;
-    const float corner_r  = 9.0f * sc;
+    const float corner_r  = 18.0f * sc;
 
     for (int i = 0; i < 5; i++) {
-        float ang = -HQ_PI * 0.5f + (float)i * step; /* slot 0 centered at 12 o'clock */
+        float ang = -HQ_PI * 0.5f + (float)i * step;
         hq_draw_wedge(buf, w, h, cx, cy, r_in, r_out, ang, half_span, corner_r,
-                      HQ_COL_OBSIDIAN, 0.84f,
-                      HQ_COL_GLASS_TOP, 0.90f,
-                      HQ_COL_ICE, 0.34f, 2.4f * sc);
+                      HQ_COL_OBSIDIAN, 0.50f,
+                      HQ_COL_GLASS_TOP, 0.62f,
+                      HQ_COL_ICE, 0.24f, 2.4f * sc);
     }
-
-    /* Subtle dark recessed track ring inside the wedge cutout */
-    hq_draw_ring(buf, w, h, cx, cy, 138.0f * sc, 2.0f * sc, HQ_COL_SHADOW, 0.40f);
 }
 
 /* =========================================================================
- * 2) Bold chunky GTA-style SDF icons (128x128 tile, white + dark halo)
+ * 2) Sleek modern SDF vector icons (192x192 tile, white + subtle shadow)
  * ========================================================================= */
 static void icon_star(uint32_t *buf, uint32_t w, uint32_t h, int ox, int oy, int sz) {
     float cx = (float)ox + (float)sz * 0.5f;
     float cy = (float)oy + (float)sz * 0.5f;
-    float r_out = (float)sz * 0.37f;
-    float r_in  = (float)sz * 0.135f;
+    float r_out = (float)sz * 0.36f;
+    float r_in  = (float)sz * 0.125f;
     for (int y = oy; y < oy + sz; y++) {
         for (int x = ox; x < ox + sz; x++) {
             float dx = fabsf((float)x + 0.5f - cx);
             float dy = fabsf((float)y + 0.5f - cy);
-            /* Crisp 4-point compass star diamond */
             float d1 = hq_sd_triangle(dx, dy, 0.0f, r_out, r_in, r_in, 0.0f, 0.0f);
             float d2 = hq_sd_triangle(dx, dy, r_out, 0.0f, r_in, r_in, 0.0f, 0.0f);
             float d = d1 < d2 ? d1 : d2;
-            if (d < 4.5f) {
-                float sa = hq_smoothstep(4.5f, 0.2f, d) * 0.55f;
-                hq_blend_px(buf, w, h, x, y, HQ_COL_SHADOW, sa);
-            }
-            if (d < 1.2f) {
+            if (d < 5.5f)
+                hq_blend_px(buf, w, h, x, y, HQ_COL_SHADOW, hq_smoothstep(5.5f, 0.3f, d) * 0.42f);
+            if (d < 1.2f)
                 hq_blend_px(buf, w, h, x, y, HQ_COL_WHITE, hq_clampf(0.5f - d, 0.0f, 1.0f));
-            }
         }
     }
-    hq_draw_circle(buf, w, h, cx, cy, (float)sz * 0.065f, HQ_COL_SHADOW, 0.25f);
 }
 
 static void icon_steering(uint32_t *buf, uint32_t w, uint32_t h, int ox, int oy, int sz) {
     float cx = (float)ox + (float)sz * 0.5f;
     float cy = (float)oy + (float)sz * 0.5f;
     float r  = (float)sz * 0.31f;
-    float th = (float)sz * 0.088f;
-    /* Soft dark shadow pass */
-    hq_draw_ring(buf, w, h, cx, cy + 2.0f, r, th + 5.0f, HQ_COL_SHADOW, 0.45f);
-    hq_draw_thick_line(buf, w, h, cx - r * 0.92f, cy + 2.0f, cx + r * 0.92f, cy + 2.0f, th * 0.48f + 2.2f, HQ_COL_SHADOW, 0.45f);
-    hq_draw_thick_line(buf, w, h, cx, cy + 2.0f, cx, cy + r * 0.92f + 2.0f, th * 0.48f + 2.2f, HQ_COL_SHADOW, 0.45f);
-    /* Crisp white steering wheel */
+    float th = (float)sz * 0.074f;
+    hq_draw_ring(buf, w, h, cx, cy + 2.5f, r, th + 5.0f, HQ_COL_SHADOW, 0.35f);
+    hq_draw_thick_line(buf, w, h, cx - r * 0.90f, cy + 2.5f, cx + r * 0.90f, cy + 2.5f, th * 0.44f + 2.2f, HQ_COL_SHADOW, 0.35f);
+    hq_draw_thick_line(buf, w, h, cx, cy + 2.5f, cx, cy + r * 0.90f + 2.5f, th * 0.44f + 2.2f, HQ_COL_SHADOW, 0.35f);
+
     hq_draw_ring(buf, w, h, cx, cy, r, th, HQ_COL_WHITE, 1.0f);
-    hq_draw_thick_line(buf, w, h, cx - r * 0.92f, cy - r * 0.04f, cx + r * 0.92f, cy - r * 0.04f, th * 0.42f, HQ_COL_WHITE, 1.0f);
-    hq_draw_thick_line(buf, w, h, cx, cy, cx, cy + r * 0.92f, th * 0.42f, HQ_COL_WHITE, 1.0f);
-    hq_draw_circle(buf, w, h, cx, cy, (float)sz * 0.115f, HQ_COL_WHITE, 1.0f);
-    hq_draw_circle(buf, w, h, cx, cy, (float)sz * 0.045f, HQ_COL_OBSIDIAN, 0.65f);
+    hq_draw_thick_line(buf, w, h, cx - r * 0.90f, cy - r * 0.03f, cx + r * 0.90f, cy - r * 0.03f, th * 0.38f, HQ_COL_WHITE, 1.0f);
+    hq_draw_thick_line(buf, w, h, cx, cy, cx, cy + r * 0.90f, th * 0.38f, HQ_COL_WHITE, 1.0f);
+    hq_draw_circle(buf, w, h, cx, cy, (float)sz * 0.105f, HQ_COL_WHITE, 1.0f);
+    hq_draw_circle(buf, w, h, cx, cy, (float)sz * 0.042f, HQ_COL_OBSIDIAN, 0.58f);
 }
 
 static void icon_store(uint32_t *buf, uint32_t w, uint32_t h, int ox, int oy, int sz) {
     float cx = (float)ox + (float)sz * 0.5f;
     float cy = (float)oy + (float)sz * 0.54f;
-    float hw = (float)sz * 0.255f;
-    float hh = (float)sz * 0.235f;
-    /* Handle arc (upper half circle) */
-    float hcx = cx, hcy = cy - hh + 2.0f, hr = (float)sz * 0.135f, hth = (float)sz * 0.058f;
+    float hw = (float)sz * 0.245f;
+    float hh = (float)sz * 0.225f;
+    float hcx = cx, hcy = cy - hh + 2.0f, hr = (float)sz * 0.125f, hth = (float)sz * 0.052f;
     for (int y = oy; y < oy + sz; y++) {
         for (int x = ox; x < ox + sz; x++) {
             float dx = (float)x + 0.5f - hcx;
             float dy = (float)y + 0.5f - hcy;
-            if (dy > 4.0f) continue;
+            if (dy > 5.0f) continue;
             float d = fabsf(sqrtf(dx * dx + dy * dy) - hr) - hth * 0.5f;
-            if (d < 4.0f) hq_blend_px(buf, w, h, x, y, HQ_COL_SHADOW, hq_smoothstep(4.0f, 0.2f, d) * 0.45f);
+            if (d < 4.5f) hq_blend_px(buf, w, h, x, y, HQ_COL_SHADOW, hq_smoothstep(4.5f, 0.3f, d) * 0.36f);
             if (d < 1.2f) hq_blend_px(buf, w, h, x, y, HQ_COL_WHITE, hq_clampf(0.5f - d, 0.0f, 1.0f));
         }
     }
-    /* Solid chunky shopping bag body */
     for (int y = oy; y < oy + sz; y++) {
         for (int x = ox; x < ox + sz; x++) {
-            float d = hq_sd_round_box((float)x + 0.5f, (float)y + 0.5f, cx, cy, hw, hh, (float)sz * 0.075f);
-            if (d < 4.5f) hq_blend_px(buf, w, h, x, y, HQ_COL_SHADOW, hq_smoothstep(4.5f, 0.2f, d) * 0.48f);
+            float d = hq_sd_round_box((float)x + 0.5f, (float)y + 0.5f, cx, cy, hw, hh, (float)sz * 0.072f);
+            if (d < 5.5f) hq_blend_px(buf, w, h, x, y, HQ_COL_SHADOW, hq_smoothstep(5.5f, 0.3f, d) * 0.38f);
             if (d < 1.2f) hq_blend_px(buf, w, h, x, y, HQ_COL_WHITE, hq_clampf(0.5f - d, 0.0f, 1.0f));
         }
     }
-    /* Subtle handle clasp dots */
-    hq_draw_circle(buf, w, h, cx - hr, cy - hh * 0.45f, 3.6f, HQ_COL_OBSIDIAN, 0.55f);
-    hq_draw_circle(buf, w, h, cx + hr, cy - hh * 0.45f, 3.6f, HQ_COL_OBSIDIAN, 0.55f);
+    hq_draw_circle(buf, w, h, cx - hr, cy - hh * 0.48f, (float)sz * 0.026f, HQ_COL_OBSIDIAN, 0.50f);
+    hq_draw_circle(buf, w, h, cx + hr, cy - hh * 0.48f, (float)sz * 0.026f, HQ_COL_OBSIDIAN, 0.50f);
 }
 
 static void icon_explore(uint32_t *buf, uint32_t w, uint32_t h, int ox, int oy, int sz) {
     float cx = (float)ox + (float)sz * 0.5f;
     float cy = (float)oy + (float)sz * 0.5f;
-    float r  = (float)sz * 0.315f;
-    float th = (float)sz * 0.070f;
-    hq_draw_ring(buf, w, h, cx, cy + 2.0f, r, th + 4.5f, HQ_COL_SHADOW, 0.45f);
+    float r  = (float)sz * 0.31f;
+    float th = (float)sz * 0.062f;
+    hq_draw_ring(buf, w, h, cx, cy + 2.5f, r, th + 5.0f, HQ_COL_SHADOW, 0.35f);
     hq_draw_ring(buf, w, h, cx, cy, r, th, HQ_COL_WHITE, 1.0f);
-    /* Bold angled compass needle */
     float nx = (float)sz * 0.165f;
     float ny = (float)sz * 0.195f;
     hq_draw_chevron(buf, w, h,
                     cx + nx, cy - ny,
-                    cx - (float)sz * 0.06f, cy - (float)sz * 0.06f,
-                    cx + (float)sz * 0.06f, cy + (float)sz * 0.06f,
-                    HQ_COL_WHITE, 1.0f, HQ_COL_SHADOW, 0.35f);
+                    cx - (float)sz * 0.055f, cy - (float)sz * 0.055f,
+                    cx + (float)sz * 0.055f, cy + (float)sz * 0.055f,
+                    HQ_COL_WHITE, 1.0f, HQ_COL_SHADOW, 0.25f);
     hq_draw_chevron(buf, w, h,
                     cx - nx, cy + ny,
-                    cx - (float)sz * 0.06f, cy - (float)sz * 0.06f,
-                    cx + (float)sz * 0.06f, cy + (float)sz * 0.06f,
-                    HQ_COL_ICE, 0.85f, HQ_COL_SHADOW, 0.35f);
-    hq_draw_circle(buf, w, h, cx, cy, (float)sz * 0.048f, HQ_COL_OBSIDIAN, 0.85f);
+                    cx - (float)sz * 0.055f, cy - (float)sz * 0.055f,
+                    cx + (float)sz * 0.055f, cy + (float)sz * 0.055f,
+                    HQ_COL_ICE, 0.82f, HQ_COL_SHADOW, 0.25f);
+    hq_draw_circle(buf, w, h, cx, cy, (float)sz * 0.044f, HQ_COL_OBSIDIAN, 0.78f);
 }
 
 static void icon_diamond(uint32_t *buf, uint32_t w, uint32_t h, int ox, int oy, int sz) {
     float cx = (float)ox + (float)sz * 0.5f;
     float cy = (float)oy + (float)sz * 0.52f;
-    float tw = (float)sz * 0.19f;
-    float mw = (float)sz * 0.35f;
-    float ty = cy - (float)sz * 0.24f;
-    float my = cy - (float)sz * 0.06f;
-    float by = cy + (float)sz * 0.29f;
+    float tw = (float)sz * 0.185f;
+    float mw = (float)sz * 0.34f;
+    float ty = cy - (float)sz * 0.23f;
+    float my = cy - (float)sz * 0.055f;
+    float by = cy + (float)sz * 0.28f;
 
-    /* Shadow behind faceted heist diamond */
-    hq_draw_chevron(buf, w, h, cx - mw, my + 2.0f, cx + mw, my + 2.0f, cx, by + 4.0f,
-                    HQ_COL_SHADOW, 0.45f, HQ_COL_SHADOW, 0.0f);
-    /* Lower triangle */
+    hq_draw_chevron(buf, w, h, cx - mw, my + 3.0f, cx + mw, my + 3.0f, cx, by + 5.0f,
+                    HQ_COL_SHADOW, 0.36f, HQ_COL_SHADOW, 0.0f);
     hq_draw_chevron(buf, w, h, cx - mw, my, cx + mw, my, cx, by,
-                    HQ_COL_WHITE, 1.0f, HQ_COL_SHADOW, 0.30f);
-    /* Upper crown (two triangles forming flat-top trapezoid) */
+                    HQ_COL_WHITE, 1.0f, HQ_COL_SHADOW, 0.22f);
     hq_draw_chevron(buf, w, h, cx - tw, ty, cx + tw, ty, cx - mw, my,
-                    HQ_COL_WHITE, 1.0f, HQ_COL_SHADOW, 0.25f);
+                    HQ_COL_WHITE, 1.0f, HQ_COL_SHADOW, 0.20f);
     hq_draw_chevron(buf, w, h, cx + tw, ty, cx + mw, my, cx - mw, my,
                     HQ_COL_WHITE, 1.0f, HQ_COL_SHADOW, 0.0f);
-    /* Clean facet cut lines */
-    hq_draw_thick_line(buf, w, h, cx - mw * 0.90f, my, cx + mw * 0.90f, my, 1.9f, HQ_COL_OBSIDIAN, 0.55f);
-    hq_draw_thick_line(buf, w, h, cx - tw * 0.55f, my, cx, by * 0.96f, 1.7f, HQ_COL_OBSIDIAN, 0.42f);
-    hq_draw_thick_line(buf, w, h, cx + tw * 0.55f, my, cx, by * 0.96f, 1.7f, HQ_COL_OBSIDIAN, 0.42f);
+    hq_draw_thick_line(buf, w, h, cx - mw * 0.89f, my, cx + mw * 0.89f, my, (float)sz * 0.015f, HQ_COL_OBSIDIAN, 0.48f);
+    hq_draw_thick_line(buf, w, h, cx - tw * 0.52f, my, cx, by * 0.96f, (float)sz * 0.013f, HQ_COL_OBSIDIAN, 0.36f);
+    hq_draw_thick_line(buf, w, h, cx + tw * 0.52f, my, cx, by * 0.96f, (float)sz * 0.013f, HQ_COL_OBSIDIAN, 0.36f);
 }
 
 /* =========================================================================
- * 3) Static 512x512 atlas:
- *      (  0,   0, 256, 256): Active 12 o'clock wedge highlight + top chevron
- *      (256,   0, 128, 128): Icon 0 (Quick)
- *      (384,   0, 128, 128): Icon 1 (Auto)
- *      (  0, 256, 128, 128): Icon 2 (Stores)
- *      (128, 256, 128, 128): Icon 3 (Explore)
- *      (256, 256, 128, 128): Icon 4 (Robberies)
- *      (384, 256, 128, 128): Center accent bloom halo
+ * 3) Static 1024x1024 atlas:
+ *      (  0,   0, 1024, 512): FULL 1024px active 12 o'clock wedge + chevron
+ *      (  0, 512,  192, 192): Icon 0 (Quick)
+ *      (192, 512,  192, 192): Icon 1 (Auto)
+ *      (384, 512,  192, 192): Icon 2 (Stores)
+ *      (576, 512,  192, 192): Icon 3 (Explore)
+ *      (768, 512,  192, 192): Icon 4 (Robberies)
+ *      (  0, 768,  256, 256): Soft radial accent bloom halo
  * ========================================================================= */
 void qnav_hud_draw_atlas(uint32_t *buf, uint32_t w, uint32_t h) {
-    if (!buf || w < 512 || h < 512) return;
+    if (!buf || w < 1024 || h < 1024) return;
     memset(buf, 0, (size_t)w * (size_t)h * 4u);
 
-    /* Tile (0,0,256,256): White active wedge highlight at 12 o'clock (GPU tinted!) */
+    /* Top half (0, 0, 1024, 512): razor-sharp native 1024px active wedge (GPU tinted!) */
     {
-        float cx = 128.0f, cy = 128.0f;
+        float cx = 512.0f, cy = 512.0f;
         float step = (2.0f * HQ_PI) / 5.0f;
-        float gap_rad = (5.5f * HQ_PI) / 180.0f;
+        float gap_rad = (7.0f * HQ_PI) / 180.0f;
         float half_span = (step - gap_rad) * 0.5f;
-        hq_draw_wedge(buf, w, h, cx, cy, 74.0f, 118.0f, -HQ_PI * 0.5f, half_span, 4.5f,
+        hq_draw_wedge(buf, w, h, cx, cy, 328.0f, 472.0f, -HQ_PI * 0.5f, half_span, 18.0f,
                       HQ_COL_WHITE, 0.16f,
-                      HQ_COL_WHITE, 0.44f,
-                      HQ_COL_WHITE, 0.96f, 2.5f);
-        /* Crisp downward lock-in pointer chevron at 12 o'clock */
+                      HQ_COL_WHITE, 0.36f,
+                      HQ_COL_WHITE, 0.96f, 4.2f);
+
+        /* Sleek refined top pointer chevron floating cleanly above r_out (y=40) */
         hq_draw_chevron(buf, w, h,
-                        cx - 10.0f, 3.0f,
-                        cx + 10.0f, 3.0f,
-                        cx, 15.0f,
+                        cx - 16.0f, 10.0f,
+                        cx + 16.0f, 10.0f,
+                        cx, 30.0f,
                         HQ_COL_WHITE, 1.0f,
-                        HQ_COL_SHADOW, 0.40f);
+                        HQ_COL_SHADOW, 0.30f);
     }
 
-    /* 5 bold chunky category icons */
-    icon_star    (buf, w, h, 256,   0, 128);
-    icon_steering(buf, w, h, 384,   0, 128);
-    icon_store   (buf, w, h,   0, 256, 128);
-    icon_explore (buf, w, h, 128, 256, 128);
-    icon_diamond (buf, w, h, 256, 256, 128);
+    /* 5 sleek 192x192 icons along row y=512 */
+    icon_star    (buf, w, h,   0, 512, 192);
+    icon_steering(buf, w, h, 192, 512, 192);
+    icon_store   (buf, w, h, 384, 512, 192);
+    icon_explore (buf, w, h, 576, 512, 192);
+    icon_diamond (buf, w, h, 768, 512, 192);
 
-    /* Tile (384,256,128,128): Smooth soft radial bloom halo (tinted on GPU) */
-    hq_draw_radial_glow(buf, w, h, 384.0f + 64.0f, 256.0f + 64.0f, 62.0f, HQ_COL_WHITE, 0.92f);
+    /* Bottom-left (0, 768, 256, 256): ultra-smooth radial bloom halo */
+    hq_draw_radial_glow(buf, w, h, 128.0f, 768.0f + 128.0f, 124.0f, HQ_COL_WHITE, 0.88f);
 }
 
 /* =========================================================================
- * 4) Dynamic 512x512 circular center hub disc (uploaded ONLY on state change)
+ * 4) Dynamic 512x512 translucent frosted-glass circular center hub
  * ========================================================================= */
 void qnav_hud_draw_hub(uint32_t *buf, uint32_t w, uint32_t h, const struct qnav_hud_state *st) {
     if (!buf || w < 256 || h < 256 || !st) return;
@@ -260,45 +244,44 @@ void qnav_hud_draw_hub(uint32_t *buf, uint32_t w, uint32_t h, const struct qnav_
     float cy = (float)h * 0.5f;
     float sc = (float)w / 512.0f;
 
-    /* 1) Obsidian-glass circular disc with subtle top sheen & bold accent border */
-    float disc_r = 240.0f * sc;
-    hq_draw_circle(buf, w, h, cx, cy, disc_r + 6.0f * sc, HQ_COL_SHADOW, 0.42f);
-    hq_draw_circle(buf, w, h, cx, cy, disc_r, HQ_COL_OBSIDIAN, 0.93f);
+    /* 1) Translucent smoked-glass circle (lets Vice City lights softly show through!) */
+    float disc_r = 238.0f * sc;
+    hq_draw_circle(buf, w, h, cx, cy, disc_r + 5.0f * sc, HQ_COL_SHADOW, 0.24f);
+    hq_draw_circle(buf, w, h, cx, cy, disc_r, HQ_COL_OBSIDIAN, 0.68f);
 
-    /* Subtle upper gradient lift for rich glass depth */
+    /* Subtle upper specular sheen for sleek frosted glass finish */
     {
         int y0 = (int)floorf(cy - disc_r);
-        int y1 = (int)ceilf(cy + disc_r * 0.15f);
+        int y1 = (int)ceilf(cy + disc_r * 0.12f);
         int x0 = (int)floorf(cx - disc_r);
         int x1 = (int)ceilf(cx + disc_r);
         for (int y = y0; y <= y1; y++) {
-            float vt = 1.0f - hq_clampf(((float)y - (cy - disc_r)) / (disc_r * 1.15f), 0.0f, 1.0f);
-            float ga = vt * vt * 0.13f;
+            float vt = 1.0f - hq_clampf(((float)y - (cy - disc_r)) / (disc_r * 1.12f), 0.0f, 1.0f);
+            float ga = vt * vt * 0.10f;
             if (ga < 0.004f) continue;
             for (int x = x0; x <= x1; x++) {
                 float dx = (float)x + 0.5f - cx;
                 float dy = (float)y + 0.5f - cy;
-                float d = sqrtf(dx * dx + dy * dy) - (disc_r - 3.0f * sc);
-                if (d < 1.0f) {
+                float d = sqrtf(dx * dx + dy * dy) - (disc_r - 2.0f * sc);
+                if (d < 1.0f)
                     hq_blend_px(buf, w, h, x, y, HQ_COL_WHITE, ga * hq_clampf(0.5f - d, 0.0f, 1.0f));
-                }
             }
         }
     }
 
-    /* Bold category-colored outer ring + delicate inner hairline */
-    hq_draw_ring(buf, w, h, cx, cy, 236.0f * sc, 7.0f * sc, acc, 0.92f);
-    hq_draw_ring(buf, w, h, cx, cy, 224.0f * sc, 2.0f * sc, HQ_COL_WHITE, 0.12f);
+    /* Thin refined category-accent outer ring + whisper inner hairline */
+    hq_draw_ring(buf, w, h, cx, cy, 236.0f * sc, 4.0f * sc, acc, 0.88f);
+    hq_draw_ring(buf, w, h, cx, cy, 226.0f * sc, 1.5f * sc, HQ_COL_WHITE, 0.10f);
 
-    /* 2) Giant bold uppercase category title (effortlessly readable from couch!) */
-    hq_draw_text_fit_centered(buf, w, h, cx, 184.0f * sc, 90.0f * sc, 396.0f * sc,
-                              TAB_TITLES[preset], HQ_COL_WHITE, 1.0f, 0.85f);
+    /* 2) Crisp bold uppercase category title */
+    hq_draw_text_fit_centered(buf, w, h, cx, 184.0f * sc, 84.0f * sc, 390.0f * sc,
+                              TAB_TITLES[preset], HQ_COL_WHITE, 1.0f, 0.72f);
 
-    /* 3) Accent divider bar */
-    hq_draw_pill(buf, w, h, cx, 240.0f * sc, 128.0f * sc, 7.0f * sc,
-                 acc, 0.96f, acc, 0.0f, 0.0f);
+    /* 3) Slender glowing accent hairline */
+    hq_draw_pill(buf, w, h, cx, 238.0f * sc, 100.0f * sc, 4.5f * sc,
+                 acc, 0.94f, acc, 0.0f, 0.0f);
 
-    /* 4) Large crisp mode & marker count subtitle */
+    /* 4) Clean mode & marker count subtitle */
     char sub[64];
     if (pure_van) {
         snprintf(sub, sizeof sub, "VANILLA");
@@ -311,27 +294,27 @@ void qnav_hud_draw_hub(uint32_t *buf, uint32_t w, uint32_t h, const struct qnav_
         if (tv <= 0) tv = (st->tier_idx == 0) ? 6 : (st->tier_idx == 1) ? 10 : 15;
         snprintf(sub, sizeof sub, "TOP %d  •  %d", tv, st->marker_count);
     }
-    hq_draw_text_fit_centered(buf, w, h, cx, 294.0f * sc, 52.0f * sc, 370.0f * sc,
-                              sub, HQ_COL_ICE, 0.98f, 0.72f);
+    hq_draw_text_fit_centered(buf, w, h, cx, 290.0f * sc, 46.0f * sc, 360.0f * sc,
+                              sub, HQ_COL_ICE, 0.98f, 0.60f);
 
-    /* 5) Bold high-contrast status pill(s): 360° + optional EV / DROP-OFF */
+    /* 5) Modern frosted glass status capsule(s) */
     const char *b1 = pure_van ? NULL : (st->edge_arrows ? "360° ON" : "360° OFF");
     const char *b2 = (preset == 0 && st->veh_is_ev && !pure_van) ? "EV"
                    : (preset == 4 && st->dropoff_active) ? "DROP-OFF"
                    : NULL;
 
-    float py = 374.0f * sc;
-    float ph = 52.0f * sc;
-    float fsz = 34.0f * sc;
+    float py = 368.0f * sc;
+    float ph = 46.0f * sc;
+    float fsz = 31.0f * sc;
 
     if (b1 && b2) {
-        float w1 = hq_text_width(b1, fsz) + 38.0f * sc;
-        float w2 = hq_text_width(b2, fsz) + 38.0f * sc;
+        float w1 = hq_text_width(b1, fsz) + 34.0f * sc;
+        float w2 = hq_text_width(b2, fsz) + 34.0f * sc;
         float gap = 12.0f * sc;
-        if (w1 + gap + w2 > 368.0f * sc) {
-            fsz = 29.0f * sc;
-            w1 = hq_text_width(b1, fsz) + 30.0f * sc;
-            w2 = hq_text_width(b2, fsz) + 30.0f * sc;
+        if (w1 + gap + w2 > 362.0f * sc) {
+            fsz = 27.0f * sc;
+            w1 = hq_text_width(b1, fsz) + 28.0f * sc;
+            w2 = hq_text_width(b2, fsz) + 28.0f * sc;
         }
         float total = w1 + gap + w2;
         float c1 = cx - total * 0.5f + w1 * 0.5f;
@@ -339,21 +322,21 @@ void qnav_hud_draw_hub(uint32_t *buf, uint32_t w, uint32_t h, const struct qnav_
         struct hq_rgb c2_col = (preset == 0) ? HQ_COL_EV_GREEN : acc;
 
         hq_draw_pill(buf, w, h, c1, py, w1, ph,
-                     st->edge_arrows ? acc : HQ_COL_OBSIDIAN, st->edge_arrows ? 0.28f : 0.75f,
-                     st->edge_arrows ? acc : HQ_COL_MUTED,    st->edge_arrows ? 0.94f : 0.55f, 2.8f * sc);
+                     st->edge_arrows ? acc : HQ_COL_OBSIDIAN, st->edge_arrows ? 0.22f : 0.45f,
+                     st->edge_arrows ? acc : HQ_COL_MUTED,    st->edge_arrows ? 0.88f : 0.48f, 2.2f * sc);
         hq_draw_text_centered(buf, w, h, c1, py, fsz, b1,
-                              st->edge_arrows ? HQ_COL_WHITE : HQ_COL_MUTED, 1.0f, 0.55f);
+                              st->edge_arrows ? HQ_COL_WHITE : HQ_COL_MUTED, 1.0f, 0.48f);
 
         hq_draw_pill(buf, w, h, c2, py, w2, ph,
-                     c2_col, 0.30f, c2_col, 0.95f, 2.8f * sc);
+                     c2_col, 0.24f, c2_col, 0.90f, 2.2f * sc);
         hq_draw_text_centered(buf, w, h, c2, py, fsz, b2,
-                              (preset == 0) ? HQ_COL_EV_GREEN : HQ_COL_WHITE, 1.0f, 0.55f);
+                              (preset == 0) ? HQ_COL_EV_GREEN : HQ_COL_WHITE, 1.0f, 0.48f);
     } else if (b1) {
-        float w1 = hq_text_width(b1, fsz) + 52.0f * sc;
+        float w1 = hq_text_width(b1, fsz) + 46.0f * sc;
         hq_draw_pill(buf, w, h, cx, py, w1, ph,
-                     st->edge_arrows ? acc : HQ_COL_OBSIDIAN, st->edge_arrows ? 0.28f : 0.75f,
-                     st->edge_arrows ? acc : HQ_COL_MUTED,    st->edge_arrows ? 0.94f : 0.55f, 2.8f * sc);
+                     st->edge_arrows ? acc : HQ_COL_OBSIDIAN, st->edge_arrows ? 0.22f : 0.45f,
+                     st->edge_arrows ? acc : HQ_COL_MUTED,    st->edge_arrows ? 0.88f : 0.48f, 2.2f * sc);
         hq_draw_text_centered(buf, w, h, cx, py, fsz, b1,
-                              st->edge_arrows ? HQ_COL_WHITE : HQ_COL_MUTED, 1.0f, 0.55f);
+                              st->edge_arrows ? HQ_COL_WHITE : HQ_COL_MUTED, 1.0f, 0.48f);
     }
 }

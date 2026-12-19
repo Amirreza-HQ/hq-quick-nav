@@ -121,7 +121,7 @@ qnav_render_hook:
     cmpl  %edx, 0x1220C(%r14)       /* sc_b >= rt_h? */
     jl    .Lvp_rej
 
-    /* Track passes per game_frame_id as diagnostic only — NEVER skip a valid full-screen HUD pass! */
+    /* Track passes per game_frame_id as diagnostic only. */
     movl  0xA8(%r12), %r15d         /* game_frame_id */
     cmpl  %r15d, 0xB0(%r12)         /* passes_frame_id != game_frame_id? */
     je    .Lsame_frame
@@ -135,7 +135,13 @@ qnav_render_hook:
     movl  %r15d, 0xB0(%r12)         /* passes_frame_id = game_frame_id */
 .Lsame_frame:
     incl  0xB4(%r12)                /* passes_this_frame++ */
-    movl  %r15d, 0xAC(%r12)         /* drawn_frame_id = game_frame_id */
+
+    /* Exact 1x draw per render frame: vp_rejects (+0xD8) advances 1.000x/frame on
+     * the render thread itself. Prevents 11x alpha stacking & edge crusting! */
+    movl  0xD8(%r12), %eax          /* cur vp_rejects */
+    cmpl  %eax, 0xAC(%r12)          /* already drew for this vp_rejects epoch? */
+    je    .Ldone
+    movl  %eax, 0xAC(%r12)          /* drawn_frame_id = vp_rejects */
     lock incl 0xDC(%r12)            /* draw_frames++ */
     jmp   .Ldraw_start
 

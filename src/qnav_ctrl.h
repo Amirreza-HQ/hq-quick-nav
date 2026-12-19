@@ -19,14 +19,14 @@
 #define QNAV_CTRL_MAGIC         0x56414E51u /* "QNAV" */
 #define QNAV_CTRL_ABI_VER       3u
 #define QNAV_HUD_MAGIC          0x44554851u /* "QHUD" */
-#define QNAV_HUD_ABI_VER        4u
+#define QNAV_HUD_ABI_VER        5u
 
 #define QNAV_HUD_QUAD_COUNT     9u
 #define QNAV_HUD_TEX_COUNT      3u
-#define QNAV_HUD_WHEEL_W        512u
-#define QNAV_HUD_WHEEL_H        512u
-#define QNAV_HUD_ATLAS_W        512u
-#define QNAV_HUD_ATLAS_H        512u
+#define QNAV_HUD_WHEEL_W        1024u
+#define QNAV_HUD_WHEEL_H        1024u
+#define QNAV_HUD_ATLAS_W        1024u
+#define QNAV_HUD_ATLAS_H        1024u
 #define QNAV_HUD_HUB_W          512u
 #define QNAV_HUD_HUB_H          512u
 
@@ -738,7 +738,7 @@ static inline int qnav_cfg_format(char *out, size_t cap, const struct qnav_cfg *
     qnav_u32_list_format(c->gas_models, c->gas_model_cnt, gas_m, sizeof gas_m);
 
     return snprintf(out, cap,
-        "# HQ Quick Nav v0.8.0 configuration (auto-reloads on save)\n"
+        "# HQ Quick Nav v0.9.0 configuration (auto-reloads on save)\n"
         "# Rule tokens: main_icons,map_markers,gas,ev,atm,gym,pay_n_spray,mod_shop,\n"
         "#   specialty_mod,car_wash,transit,rental,food,style,guns,exploration,\n"
         "#   activities,pawn,jewelry,smash_grab,illegal_ops,rob_purple,rob_purple_veh,\n"

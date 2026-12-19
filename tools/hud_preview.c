@@ -308,6 +308,20 @@ int main(int argc, char **argv) {
         snprintf(path, sizeof path, "%s/%s.png", outdir, shots[i].name);
         write_png_rgba(path, canvas, cw, ch);
         printf("wrote %s\n", path);
+
+        /* Also write a crisp 560x560 close-up crop of the bottom-left wheel on shot 0! */
+        if (i == 0) {
+            const uint32_t zsz = 560u;
+            uint32_t *crop = calloc(zsz * zsz, 4u);
+            for (uint32_t y = 0; y < zsz; y++) {
+                uint32_t sy = ch - zsz + y;
+                memcpy(crop + (size_t)y * zsz, canvas + (size_t)sy * cw, (size_t)zsz * 4u);
+            }
+            snprintf(path, sizeof path, "%s/04_closeup_560_quick.png", outdir);
+            write_png_rgba(path, crop, zsz, zsz);
+            free(crop);
+            printf("wrote %s\n", path);
+        }
     }
 
     free(canvas);

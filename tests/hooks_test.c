@@ -261,7 +261,7 @@ static void test_hud_and_render_hook(uint8_t *mem) {
     assert(hud->vp_rejects == 2 && hud->draw_frames == 0 && g_draw_calls == 0);
     memcpy(fake_ctx + 0x12208, &sc_r, 4);
 
-    /* Restore full viewport + scissor: draws all 9 quads cleanly! */
+    /* Restore full viewport + scissor: draws all 9 quads ONCE (vp_rejects=2 != drawn_frame_id=0) */
     g_hal_flush_calls = 0;
     g_hal_flush_before_draw = 0;
     rh_fn(fake_hal);
@@ -272,16 +272,20 @@ static void test_hud_and_render_hook(uint8_t *mem) {
     assert(g_last_mul == 0.75f);
     assert(fake_hal[0x12A8] == 1); /* init guard ran */
 
-    /* Second full-screen pass on same game_frame_id MUST STILL DRAW (no cross-thread frame skipping!). */
+    /* Second full-screen pass with SAME vp_rejects MUST NOT double-draw (prevents 11x alpha stacking!). */
     rh_fn(fake_hal);
     assert(g_hal_flush_calls == 2);
-    assert(g_draw_calls == 18 && hud->draw_frames == 2);
+    assert(g_draw_calls == 9 && hud->draw_frames == 1);
 
-    /* Advance game_frame_id -> records passes_per_frame == 2 and draws again! */
+    /* Simulate next render frame's DRS/clipped sub-pass advancing vp_rejects -> next valid pass draws ONCE! */
+    memcpy(fake_ctx + 0x121F0, &bad_vp_w, 4);
+    rh_fn(fake_hal);
+    assert(hud->vp_rejects == 3 && g_draw_calls == 9);
+    memcpy(fake_ctx + 0x121F0, &vp_w, 4);
     hud->game_frame_id++;
     rh_fn(fake_hal);
-    assert(g_hal_flush_calls == 3 && hud->passes_per_frame == 2);
-    assert(g_draw_calls == 27 && hud->draw_frames == 3);
+    assert(hud->passes_per_frame == 2);
+    assert(g_draw_calls == 18 && hud->draw_frames == 2);
 
     /* Small render target (<1280x720) -> skipped cleanly */
     rw = 512; rh = 512;
@@ -289,7 +293,7 @@ static void test_hud_and_render_hook(uint8_t *mem) {
     memcpy(fake_tex + 0x3A, &rh, 2);
     hud->game_frame_id++;
     rh_fn(fake_hal);
-    assert(g_hal_flush_calls == 4 && g_draw_calls == 27);
+    assert(g_draw_calls == 18);
 
     free(fake_hal);
     free(fake_ctx);

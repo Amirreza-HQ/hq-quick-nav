@@ -986,6 +986,7 @@ static void hud_init(struct qnav_hud_mgr *hm, const struct qnav_cfg *cfg) {
     blk.fn_set_quad_vb     = QNAV_FN_SET_QUAD_VB;
     blk.fn_draw_prim       = QNAV_FN_DRAW_PRIM;
     blk.fn_cache_flush     = QNAV_FN_CACHE_FLUSH;
+    blk.drawn_frame_id     = 0xFFFFFFFFu;
     blk.passes_per_frame   = 1u;
 
     if (!wr(hud_addr, &blk, sizeof blk)) {
@@ -1163,19 +1164,19 @@ static void *hud_anim_thread(void *arg) {
         float target_open = want_on ? 1.0f : 0.0f;
         float prev_open_t = hm->open_t;
 
-        /* Critically-damped spring for silky open/close pop (omega=28/32 rad/s) */
-        hq_spring_step(&hm->open_t, &hm->open_vel, target_open, want_on ? 28.0f : 32.0f, dt);
+        /* Critically-damped spring for silky open/close pop (omega=24/28 rad/s) */
+        hq_spring_step(&hm->open_t, &hm->open_vel, target_open, want_on ? 24.0f : 28.0f, dt);
         if (hm->open_t < 0.0f)  { hm->open_t = 0.0f; hm->open_vel = 0.0f; }
-        if (hm->open_t > 1.06f) { hm->open_t = 1.06f; }
+        if (hm->open_t > 1.05f) { hm->open_t = 1.05f; }
         if (fabsf(target_open - hm->open_t) < 0.002f && fabsf(hm->open_vel) < 0.01f) {
             hm->open_t = target_open;
             hm->open_vel = 0.0f;
         }
 
-        /* Critically-damped spring for shortest-path circular wheel spin (omega=22 rad/s) */
+        /* Critically-damped spring for silkier shortest-path circular wheel spin (omega=18 rad/s) */
         float da = qnav_wrap_delta5(hm->anim_angle, hm->target_angle);
         float rot_pos = 0.0f;
-        hq_spring_step(&rot_pos, &hm->angle_vel, da, 22.0f, dt);
+        hq_spring_step(&rot_pos, &hm->angle_vel, da, 18.0f, dt);
         hm->anim_angle = qnav_wrap_pos5(hm->anim_angle + rot_pos);
         int rot_anim = 1;
         if (fabsf(qnav_wrap_delta5(hm->anim_angle, hm->target_angle)) < 0.002f && fabsf(hm->angle_vel) < 0.01f) {

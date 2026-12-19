@@ -19,6 +19,11 @@ qnav_foreach_hook:
     jne   .Lpass
     cmpl  $0, 0x08(%r13)            /* filter_active == 0? */
     je    .Lpass
+    movq  0x68(%r13), %rax          /* qn_state_addr */
+    testq %rax, %rax
+    jz    .Lpass
+    cmpl  $4, (%rax)                /* QuickNav.state == 4 (Reveal)? */
+    jne   .Lpass
     testq %rsi, %rsi
     jz    .Lpass
 
@@ -57,6 +62,14 @@ qnav_blip_cb:
     jz    .Lcb_pass
 
     movq  %rsi, %r12                /* blip */
+
+    /* Always preserve Marked GPS Destinations (0xE2C1401B) and Waypoints (0xD7CB96B5). */
+    movl  0x110(%r12), %eax
+    cmpl  $0xE2C1401B, %eax
+    je    .Lcb_pass
+    cmpl  $0xD7CB96B5, %eax
+    je    .Lcb_pass
+
     movq  0x68(%r12), %rbx          /* p68 = blip->p68 */
     testq %rbx, %rbx
     jz    .Lcb_pass

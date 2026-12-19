@@ -35,9 +35,9 @@ enum qnav_preset {
 };
 
 enum qnav_range_tier {
-    QNAV_RANGE_CLOSE = 0,
-    QNAV_RANGE_MID,
-    QNAV_RANGE_ALL,
+    QNAV_RANGE_CLOSEST = 0,
+    QNAV_RANGE_NEAR,
+    QNAV_RANGE_MAX,
     QNAV_RANGE_COUNT
 };
 
@@ -48,13 +48,13 @@ struct qnav_preset_def {
 };
 
 static const struct qnav_preset_def QNAV_PRESETS[QNAV_PRESET_COUNT] = {
-    { "Vanilla",              QNAV_RANGE_CLOSE, 0 },
-    { "All Nearby",           QNAV_RANGE_CLOSE, 0 },
-    { "ATM & Gas",            QNAV_RANGE_MID,   1 },
-    { "Robberies & Heists",   QNAV_RANGE_ALL,   1 },
-    { "Shops & Auto",         QNAV_RANGE_MID,   1 },
-    { "Food & Stores",        QNAV_RANGE_CLOSE, 0 },
-    { "Activities & Garages", QNAV_RANGE_ALL,   1 },
+    { "Vanilla",              QNAV_RANGE_CLOSEST, 0 },
+    { "All Nearby",           QNAV_RANGE_CLOSEST, 0 },
+    { "ATM & Gas",            QNAV_RANGE_CLOSEST, 1 },
+    { "Robberies & Heists",   QNAV_RANGE_CLOSEST, 1 },
+    { "Shops & Auto",         QNAV_RANGE_CLOSEST, 1 },
+    { "Food & Stores",        QNAV_RANGE_CLOSEST, 0 },
+    { "Activities & Garages", QNAV_RANGE_CLOSEST, 1 },
 };
 
 static inline int32_t qnav_preset_cap(int preset, const struct qnav_cfg *cfg) {
@@ -70,19 +70,13 @@ static inline int32_t qnav_preset_cap(int preset, const struct qnav_cfg *cfg) {
     }
 }
 
-static inline float qnav_range_meters(int tier, const struct qnav_cfg *cfg) {
-    if (tier == QNAV_RANGE_CLOSE) return cfg ? (float)cfg->range_close_m : 400.0f;
-    if (tier == QNAV_RANGE_MID)   return cfg ? (float)cfg->range_mid_m   : 1200.0f;
-    return -1.0f; /* Map-Wide */
-}
-
 static inline int qnav_range_label(int tier, const struct qnav_cfg *cfg, char *out, size_t cap) {
     if (!out || !cap) return 0;
-    if (tier == QNAV_RANGE_CLOSE)
-        return snprintf(out, cap, "%dm", cfg ? (int)cfg->range_close_m : 400);
-    if (tier == QNAV_RANGE_MID)
-        return snprintf(out, cap, "%dm", cfg ? (int)cfg->range_mid_m : 1200);
-    return snprintf(out, cap, "All");
+    if (tier == QNAV_RANGE_CLOSEST)
+        return snprintf(out, cap, "Closest");
+    if (tier == QNAV_RANGE_NEAR)
+        return snprintf(out, cap, "%dm", cfg ? (int)cfg->range_near_m : 600);
+    return snprintf(out, cap, "%dm", cfg ? (int)cfg->range_max_m : 1500);
 }
 
 static inline int qnav_blip_matches(int preset, uint32_t cat, uint32_t style) {
@@ -118,37 +112,90 @@ struct qnav_blip_info {
     uint8_t  valid;
 };
 
-/* Builds the 416-byte bitset of the nearest `max_count` matching blips within `range_m` (< 0 = unlimited).
-   Returns the number of selected blips. */
+/* Builds the 416-byte bitset for `preset` and `range_tier`:
+ *  - QNAV_RANGE_CLOSEST: 1 closest blip per unique style_hash within range_max_m, sorted ascending & capped.
+ *  - QNAV_RANGE_NEAR:    nearest matching blips within range_near_m, capped.
+ *  - QNAV_RANGE_MAX:     nearest matching blips within range_max_m, capped.
+ */
 static inline int qnav_build_bitset(const struct qnav_blip_info *items, size_t n_items,
-                                    int preset, float range_m, int32_t max_count,
+                                    int preset, int range_tier, const struct qnav_cfg *cfg,
                                     uint8_t out_bitset[QNAV_BITSET_BYTES]) {
     if (out_bitset) memset(out_bitset, 0, QNAV_BITSET_BYTES);
-    if (!items || !n_items || !out_bitset || preset <= QNAV_PRESET_VANILLA || preset >= QNAV_PRESET_COUNT || max_count <= 0)
+    if (!items || !n_items || !out_bitset || preset <= QNAV_PRESET_VANILLA || preset >= QNAV_PRESET_COUNT)
         return 0;
 
+    int32_t max_count = qnav_preset_cap(preset, cfg);
+    if (max_count <= 0) return 0;
     if (max_count > 64) max_count = 64;
+
+    float near_m = cfg ? (float)cfg->range_near_m : 600.0f;
+    float max_m  = cfg ? (float)cfg->range_max_m  : 1500.0f;
+    float lim_m  = (range_tier == QNAV_RANGE_NEAR) ? near_m : max_m;
+    float lim_d2 = lim_m * lim_m;
+
     uint32_t best_idx[64];
     float    best_d2[64];
     int      n_best = 0;
 
-    float max_d2 = (range_m >= 0.0f) ? (range_m * range_m) : -1.0f;
-    for (size_t i = 0; i < n_items; i++) {
-        const struct qnav_blip_info *b = &items[i];
-        if (!b->valid || b->idx >= QNAV_MAX_BLIPS) continue;
-        if (!qnav_blip_matches(preset, b->cat, b->style)) continue;
-        if (max_d2 >= 0.0f && b->dist_sq > max_d2) continue;
+    if (range_tier == QNAV_RANGE_CLOSEST) {
+        /* Keep the closest blip per unique style_hash within range_max_m. */
+        uint32_t st_hash[96];
+        uint32_t st_idx[96];
+        float    st_d2[96];
+        int      n_styles = 0;
 
-        /* Insert sorted ascending by dist_sq */
-        if (n_best < max_count || b->dist_sq < best_d2[n_best - 1]) {
-            int pos = n_best < max_count ? n_best++ : (max_count - 1);
-            while (pos > 0 && b->dist_sq < best_d2[pos - 1]) {
-                best_idx[pos] = best_idx[pos - 1];
-                best_d2[pos]  = best_d2[pos - 1];
-                pos--;
+        for (size_t i = 0; i < n_items; i++) {
+            const struct qnav_blip_info *b = &items[i];
+            if (!b->valid || b->idx >= QNAV_MAX_BLIPS) continue;
+            if (!qnav_blip_matches(preset, b->cat, b->style)) continue;
+            if (b->dist_sq > lim_d2) continue;
+
+            int found = -1;
+            for (int k = 0; k < n_styles; k++) {
+                if (st_hash[k] == b->style) { found = k; break; }
             }
-            best_idx[pos] = b->idx;
-            best_d2[pos]  = b->dist_sq;
+            if (found >= 0) {
+                if (b->dist_sq < st_d2[found]) {
+                    st_idx[found] = b->idx;
+                    st_d2[found]  = b->dist_sq;
+                }
+            } else if (n_styles < 96) {
+                st_hash[n_styles] = b->style;
+                st_idx[n_styles]  = b->idx;
+                st_d2[n_styles]   = b->dist_sq;
+                n_styles++;
+            }
+        }
+
+        for (int i = 0; i < n_styles; i++) {
+            if (n_best < max_count || st_d2[i] < best_d2[n_best - 1]) {
+                int pos = n_best < max_count ? n_best++ : (max_count - 1);
+                while (pos > 0 && st_d2[i] < best_d2[pos - 1]) {
+                    best_idx[pos] = best_idx[pos - 1];
+                    best_d2[pos]  = best_d2[pos - 1];
+                    pos--;
+                }
+                best_idx[pos] = st_idx[i];
+                best_d2[pos]  = st_d2[i];
+            }
+        }
+    } else {
+        for (size_t i = 0; i < n_items; i++) {
+            const struct qnav_blip_info *b = &items[i];
+            if (!b->valid || b->idx >= QNAV_MAX_BLIPS) continue;
+            if (!qnav_blip_matches(preset, b->cat, b->style)) continue;
+            if (b->dist_sq > lim_d2) continue;
+
+            if (n_best < max_count || b->dist_sq < best_d2[n_best - 1]) {
+                int pos = n_best < max_count ? n_best++ : (max_count - 1);
+                while (pos > 0 && b->dist_sq < best_d2[pos - 1]) {
+                    best_idx[pos] = best_idx[pos - 1];
+                    best_d2[pos]  = best_d2[pos - 1];
+                    pos--;
+                }
+                best_idx[pos] = b->idx;
+                best_d2[pos]  = b->dist_sq;
+            }
         }
     }
 

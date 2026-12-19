@@ -16,7 +16,10 @@
 #define QNAV_PROMPT_CAP         256u
 
 #define QNAV_CTRL_MAGIC         0x56414E51u /* "QNAV" */
-#define QNAV_CTRL_ABI_VER       1u
+#define QNAV_CTRL_ABI_VER       2u
+
+#define QNAV_CAT_MARKED_DEST    0xE2C1401Bu
+#define QNAV_CAT_WAYPOINT       0xD7CB96B5u
 
 #define QNAV_LAYER_QUICKNAV     0xC06E0B70u
 #define QNAV_MAX_BLIPS          3300u
@@ -76,7 +79,8 @@ struct qnav_ctrl {
     uint8_t  pad5a[2];         /* +0x5A */
     int32_t  primary_handle;   /* +0x5C */
     uint64_t pad_calls;        /* +0x60 */
-    uint8_t  reserved68[0x18]; /* +0x68..0x7F */
+    uint64_t qn_state_addr;    /* +0x68: pointer to *(0x0B3AB5C0) + 0x10 */
+    uint8_t  reserved70[0x10]; /* +0x70..0x7F */
     struct qnav_filter_set allow_all_filter; /* +0x80..0x97 */
     uint8_t  reserved98[0x68]; /* +0x98..0xFF */
     uint8_t  allowed_bitset[QNAV_BITSET_BYTES]; /* +0x100..0x29F */
@@ -102,13 +106,14 @@ _Static_assert(offsetof(struct qnav_ctrl, raw_l2)           == 0x58, "raw_l2");
 _Static_assert(offsetof(struct qnav_ctrl, raw_r2)           == 0x59, "raw_r2");
 _Static_assert(offsetof(struct qnav_ctrl, primary_handle)   == 0x5C, "primary_handle");
 _Static_assert(offsetof(struct qnav_ctrl, pad_calls)        == 0x60, "pad_calls");
+_Static_assert(offsetof(struct qnav_ctrl, qn_state_addr)    == 0x68, "qn_state_addr");
 _Static_assert(offsetof(struct qnav_ctrl, allow_all_filter) == 0x80, "allow_all_filter");
 _Static_assert(offsetof(struct qnav_ctrl, allowed_bitset)   == 0x100, "allowed_bitset");
 _Static_assert(offsetof(struct qnav_filter_set, is_blacklist) == 0x10, "is_blacklist");
 
 struct qnav_cfg {
-    int32_t range_close_m;
-    int32_t range_mid_m;
+    int32_t range_near_m;
+    int32_t range_max_m;
     int32_t max_all_nearby;
     int32_t max_atm_gas;
     int32_t max_robberies;
@@ -121,8 +126,8 @@ struct qnav_cfg {
 
 static inline void qnav_cfg_defaults(struct qnav_cfg *c) {
     if (!c) return;
-    c->range_close_m  = 400;
-    c->range_mid_m    = 1200;
+    c->range_near_m   = 600;
+    c->range_max_m    = 1500;
     c->max_all_nearby = 12;
     c->max_atm_gas    = 8;
     c->max_robberies  = 12;
@@ -163,8 +168,10 @@ static inline void qnav_cfg_parse(struct qnav_cfg *c, const char *text) {
 
             if (k[0] && k[0] != '#') {
                 int32_t v = (int32_t)strtol(eq + 1, NULL, 10);
-                if (strcmp(k, "range_close_m") == 0)       c->range_close_m  = qnav_clamp_i32(v, 50, 5000);
-                else if (strcmp(k, "range_mid_m") == 0)    c->range_mid_m    = qnav_clamp_i32(v, 100, 10000);
+                if (strcmp(k, "range_near_m") == 0 || strcmp(k, "range_close_m") == 0)
+                    c->range_near_m = qnav_clamp_i32(v, 50, 5000);
+                else if (strcmp(k, "range_max_m") == 0 || strcmp(k, "range_mid_m") == 0)
+                    c->range_max_m = qnav_clamp_i32(v, 100, 10000);
                 else if (strcmp(k, "max_all_nearby") == 0) c->max_all_nearby = qnav_clamp_i32(v, 1, 64);
                 else if (strcmp(k, "max_atm_gas") == 0)    c->max_atm_gas    = qnav_clamp_i32(v, 1, 64);
                 else if (strcmp(k, "max_robberies") == 0)  c->max_robberies  = qnav_clamp_i32(v, 1, 64);
@@ -177,16 +184,16 @@ static inline void qnav_cfg_parse(struct qnav_cfg *c, const char *text) {
         }
         p = nl ? (nl + 1) : (p + len);
     }
-    if (c->range_mid_m < c->range_close_m)
-        c->range_mid_m = c->range_close_m;
+    if (c->range_max_m < c->range_near_m)
+        c->range_max_m = c->range_near_m;
 }
 
 static inline int qnav_cfg_format(char *out, size_t cap, const struct qnav_cfg *c) {
     if (!out || !cap || !c) return 0;
     return snprintf(out, cap,
         "# HQ Quick Nav configuration (auto-reloads on save)\n"
-        "range_close_m=%d\n"
-        "range_mid_m=%d\n"
+        "range_near_m=%d\n"
+        "range_max_m=%d\n"
         "max_all_nearby=%d\n"
         "max_atm_gas=%d\n"
         "max_robberies=%d\n"
@@ -195,7 +202,7 @@ static inline int qnav_cfg_format(char *out, size_t cap, const struct qnav_cfg *
         "max_activities=%d\n"
         "show_prompts=%d\n"
         "toast=%d\n",
-        (int)c->range_close_m, (int)c->range_mid_m,
+        (int)c->range_near_m, (int)c->range_max_m,
         (int)c->max_all_nearby, (int)c->max_atm_gas, (int)c->max_robberies,
         (int)c->max_shops, (int)c->max_food, (int)c->max_activities,
         (int)c->show_prompts, (int)c->toast);

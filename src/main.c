@@ -313,8 +313,8 @@ static int load_or_create_cfg(struct qnav_cfg *cfg, time_t *seen_mtime, int forc
         fclose(f);
     }
     qnav_cfg_parse(cfg, buf);
-    L("cfg: close=%dm mid=%dm caps=%d/%d/%d/%d/%d/%d prompts=%d toast=%d",
-      (int)cfg->range_close_m, (int)cfg->range_mid_m,
+    L("cfg: near=%dm max=%dm caps=%d/%d/%d/%d/%d/%d prompts=%d toast=%d",
+      (int)cfg->range_near_m, (int)cfg->range_max_m,
       (int)cfg->max_all_nearby, (int)cfg->max_atm_gas, (int)cfg->max_robberies,
       (int)cfg->max_shops, (int)cfg->max_food, (int)cfg->max_activities,
       (int)cfg->show_prompts, (int)cfg->toast);
@@ -441,7 +441,8 @@ static int install_hooks(void) {
     memset(&ctrl, 0, sizeof ctrl);
     (void)rd(ctrl_addr, &ctrl, sizeof ctrl);
 
-    int have_existing = (ctrl.magic == QNAV_CTRL_MAGIC && ctrl.version == QNAV_CTRL_ABI_VER);
+    int have_existing = (ctrl.magic == QNAV_CTRL_MAGIC && ctrl.version >= 1u && ctrl.version <= QNAV_CTRL_ABI_VER);
+    int same_abi = (have_existing && ctrl.version == QNAV_CTRL_ABI_VER);
 
     /* ---- 1) scePadReadState GOT hook ---- */
     uint64_t cur_got = 0;
@@ -456,7 +457,7 @@ static int install_hooks(void) {
         ctrl.pad_cave_rva + PAD_HOOK_LEN <= QNAV_CA_HI &&
         cur_got == QNAV_GAME_BASE + ctrl.pad_cave_rva) {
         unsigned char existing[512];
-        if (PAD_HOOK_LEN <= sizeof existing &&
+        if (same_abi && PAD_HOOK_LEN <= sizeof existing &&
             rd(QNAV_GAME_BASE + ctrl.pad_cave_rva, existing, PAD_HOOK_LEN) &&
             qnav_cave_matches_multi(existing, PAD_HOOK_CAVE, PAD_HOOK_LEN,
                                     PAD_HOOK_REL_COUNT, PAD_HOOK_REL_OFFS, PAD_HOOK_REL_ADDENDS,
@@ -467,7 +468,8 @@ static int install_hooks(void) {
               (unsigned long long)(QNAV_GAME_BASE + pad_cave_rva),
               (unsigned long long)ctrl.orig_pad);
         } else if (ctrl.orig_pad != 0) {
-            L("hook: restoring stale pad GOT -> 0x%llx", (unsigned long long)ctrl.orig_pad);
+            L("hook: restoring old pad GOT (v%u -> v%u) -> 0x%llx",
+              (unsigned)ctrl.version, (unsigned)QNAV_CTRL_ABI_VER, (unsigned long long)ctrl.orig_pad);
             if (!wr_prot(got_addr, &ctrl.orig_pad, 8)) return 0;
             cur_got = ctrl.orig_pad;
             usleep(50000);
@@ -496,7 +498,7 @@ static int install_hooks(void) {
             ctrl.qn_cave_rva + QNAV_HOOK_LEN <= QNAV_CA_HI &&
             cur_target == QNAV_GAME_BASE + ctrl.qn_cave_rva) {
             unsigned char existing[1024];
-            if (QNAV_HOOK_LEN <= sizeof existing &&
+            if (same_abi && QNAV_HOOK_LEN <= sizeof existing &&
                 rd(QNAV_GAME_BASE + ctrl.qn_cave_rva, existing, QNAV_HOOK_LEN) &&
                 qnav_cave_matches_multi(existing, QNAV_HOOK_CAVE, QNAV_HOOK_LEN,
                                         QNAV_HOOK_REL_COUNT, QNAV_HOOK_REL_OFFS, QNAV_HOOK_REL_ADDENDS,
@@ -506,11 +508,19 @@ static int install_hooks(void) {
                 L("hook: reattached qnav cave @ 0x%llx",
                   (unsigned long long)(QNAV_GAME_BASE + qn_cave_rva));
             } else {
-                L("hook: restoring stale qnav call -> vanilla");
+                L("hook: restoring old qnav call (v%u -> v%u) -> vanilla",
+                  (unsigned)ctrl.version, (unsigned)QNAV_CTRL_ABI_VER);
                 if (!wr_prot(call_addr, vanilla_call, 5)) return 0;
                 is_vanilla_call = 1;
                 usleep(50000);
             }
+        } else if (have_existing && !same_abi && cur_target >= QNAV_GAME_BASE + QNAV_CA_LO &&
+                   cur_target < QNAV_GAME_BASE + QNAV_CA_HI) {
+            L("hook: restoring prior qnav call (v%u -> v%u) -> vanilla",
+              (unsigned)ctrl.version, (unsigned)QNAV_CTRL_ABI_VER);
+            if (!wr_prot(call_addr, vanilla_call, 5)) return 0;
+            is_vanilla_call = 1;
+            usleep(50000);
         } else {
             L("hook: call site 0x%llx points to unknown target 0x%llx; refusing to overwrite",
               (unsigned long long)call_addr, (unsigned long long)cur_target);
@@ -571,6 +581,10 @@ static int install_hooks(void) {
         L("hook: installed qnav cave @ 0x%llx (%u bytes)", (unsigned long long)cave_addr, (unsigned)QNAV_HOOK_LEN);
     }
 
+    uint64_t qn_obj = 0, qn_state_addr = 0;
+    if (rd(QNAV_GLOBAL_QN_CTRL, &qn_obj, 8) && qn_obj > 0x100000ULL)
+        qn_state_addr = qn_obj + 0x10ULL;
+
     /* Initialize / refresh shared control block BEFORE flipping GOT/call sites. */
     struct qnav_ctrl fresh;
     memset(&fresh, 0, sizeof fresh);
@@ -586,6 +600,7 @@ static int install_hooks(void) {
     fresh.pad_active                   = 1u; /* read-only tracking when mask_buttons == 0 */
     fresh.mask_buttons                 = 0u;
     fresh.primary_handle               = -1;
+    fresh.qn_state_addr                = qn_state_addr;
     fresh.allow_all_filter.cap         = 0u;
     fresh.allow_all_filter.cnt         = 0u;
     fresh.allow_all_filter.ptr         = 0ULL;
@@ -691,9 +706,7 @@ static int rebuild_filter_bitset(int preset, int range_tier, const struct qnav_c
         }
     }
 
-    float range_m = qnav_range_meters(range_tier, cfg);
-    int32_t max_cnt = qnav_preset_cap(preset, cfg);
-    return qnav_build_bitset(items, n_items, preset, range_m, max_cnt, out_bitset);
+    return qnav_build_bitset(items, n_items, preset, range_tier, cfg, out_bitset);
 }
 
 static void apply_filter_to_game(int preset, int range_tier, int edge_arrows,
@@ -703,10 +716,10 @@ static void apply_filter_to_game(int preset, int range_tier, int edge_arrows,
     int sel = rebuild_filter_bitset(preset, range_tier, cfg, bs);
     if (selected_out) *selected_out = sel;
 
-    /* Always write bitset + edge_arrows BEFORE flipping filter_active. */
+    /* Always write bitset + edge_arrows BEFORE flipping filter_active (and ONLY active while Quick Nav is open). */
     (void)wr(QNAV_GAME_BASE + QNAV_BITSET_RVA, bs, sizeof bs);
     set_ctrl_u32(offsetof(struct qnav_ctrl, edge_arrows), edge_arrows ? 1u : 0u);
-    set_ctrl_u32(offsetof(struct qnav_ctrl, filter_active), (preset != QNAV_PRESET_VANILLA) ? 1u : 0u);
+    set_ctrl_u32(offsetof(struct qnav_ctrl, filter_active), (qn_open && preset != QNAV_PRESET_VANILLA) ? 1u : 0u);
 
     if (qn_open && cfg->show_prompts) {
         char pbuf[QNAV_PROMPT_CAP];
@@ -744,7 +757,7 @@ int main(void) {
     load_or_create_cfg(&cfg, &cfg_mtime, 1);
 
     int preset = QNAV_PRESET_VANILLA;
-    int range_tier = QNAV_RANGE_CLOSE;
+    int range_tier = QNAV_RANGE_CLOSEST;
     int edge_arrows = 0;
     int selected_cnt = 0;
     struct qnav_prompt_mgr pm;
@@ -826,7 +839,11 @@ int main(void) {
             int cross_down = ((ctrl.raw_buttons & QNAV_BTN_CROSS) != 0);
 
             if (is_open && !prev_open) {
-                /* Latch held buttons on entry so driving with R2 never triggers a filter change. */
+                /* Refresh qn_state_addr in case of save reload & latch held buttons. */
+                if (qn_obj > 0x100000ULL) {
+                    uint64_t sa = qn_obj + 0x10ULL;
+                    (void)wr(QNAV_GAME_BASE + QNAV_CTRL_RVA + offsetof(struct qnav_ctrl, qn_state_addr), &sa, 8);
+                }
                 prev_l2 = l2_down;
                 prev_r2 = r2_down;
                 prev_tri = tri_down;
@@ -837,6 +854,7 @@ int main(void) {
                 L("qn: opened (preset=%d %s range=%d edge=%d sel=%d)",
                   preset, QNAV_PRESETS[preset].name, range_tier, edge_arrows, selected_cnt);
             } else if (!is_open && prev_open) {
+                set_ctrl_u32(offsetof(struct qnav_ctrl, filter_active), 0u);
                 set_ctrl_u32(offsetof(struct qnav_ctrl, mask_buttons), 0u);
                 prompt_restore(&pm);
                 L("qn: closed (shown=%u hidden=%u)", (unsigned)ctrl.shown_calls, (unsigned)ctrl.hidden_calls);

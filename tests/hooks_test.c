@@ -9,7 +9,6 @@
 #include "pad_hook_cave.h"
 #include "qnav_hook_cave.h"
 
-/* Mock scePadReadState */
 static uint32_t g_mock_pad_btn = 0;
 static uint8_t  g_mock_l2 = 0, g_mock_r2 = 0;
 static int mock_orig_pad(int32_t handle, uint8_t *data) {
@@ -20,7 +19,6 @@ static int mock_orig_pad(int32_t handle, uint8_t *data) {
     return 0;
 }
 
-/* Mock blip + p68 */
 struct mock_p68 {
     uint8_t pad00[0x5C];
     float   f5c;
@@ -34,23 +32,29 @@ struct mock_blip {
     struct mock_p68 *p68;
     uint8_t          pad70[0x24];
     int32_t          i94;
-    uint8_t          pad98[0xA8];
+    uint8_t          pad98[0x78];
+    uint32_t         cat;
+    uint8_t          pad114[0x2C];
     uint32_t         handle;
     uint8_t          pad144[0x0C];
 };
+
+_Static_assert(offsetof(struct mock_blip, cat) == 0x110, "mock cat");
+_Static_assert(offsetof(struct mock_blip, handle) == 0x140, "mock handle");
 
 struct mock_ctx {
     uint8_t                 pad00[0x30];
     struct qnav_filter_set *filter_ptr;
 };
 
-static struct mock_blip g_blips[4];
-static struct mock_p68  g_p68[3];
+static struct mock_blip g_blips[6];
+static struct mock_p68  g_p68[5];
 static struct qnav_filter_set g_orig_filter = { 32, 19, 0x12345678ULL, 0, {0} };
+static int32_t g_mock_qn_state = 0;
 
-static uint8_t  g_seen_b64[4];
-static float    g_seen_f5c[4];
-static int32_t  g_seen_i94[4];
+static uint8_t  g_seen_b64[6];
+static float    g_seen_f5c[6];
+static int32_t  g_seen_i94[6];
 static int      g_cb_calls = 0;
 static struct qnav_filter_set *g_seen_filter = NULL;
 
@@ -70,12 +74,11 @@ typedef uint8_t (*cb_fn)(void *, void *);
 static void mock_orig_foreach(void *mgr, void *ctx, cb_fn cb, uint32_t layer) {
     (void)mgr;
     (void)layer;
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < 6; i++)
         cb(ctx, &g_blips[i]);
 }
 
 int main(void) {
-    /* Place ctrl block and RWX caves close together in one mmap region (<= 2 GiB RIP disp). */
     size_t map_sz = 65536;
     uint8_t *mem = mmap(NULL, map_sz, PROT_READ | PROT_WRITE | PROT_EXEC,
                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -101,14 +104,15 @@ int main(void) {
     ctrl->pad_active = 1;
     ctrl->mask_buttons = QNAV_BTN_MASK_IDLE;
     ctrl->primary_handle = -1;
+    ctrl->qn_state_addr = (uint64_t)(uintptr_t)&g_mock_qn_state;
     ctrl->allow_all_filter.is_blacklist = 1;
 
-    /* 1) Test pad hook masking & raw capture */
+    /* 1) Pad hook test */
     typedef int (*pad_fn)(int32_t, uint8_t *);
     pad_fn ph = (pad_fn)(uintptr_t)pad_cave;
     uint8_t pdata[32];
     memset(pdata, 0, sizeof pdata);
-    g_mock_pad_btn = QNAV_BTN_R2 | QNAV_BTN_CROSS | 0x00000800u; /* R2 + Cross + R1 */
+    g_mock_pad_btn = QNAV_BTN_R2 | QNAV_BTN_CROSS | 0x00000800u;
     g_mock_l2 = 12;
     g_mock_r2 = 220;
     assert(ph(1, pdata) == 0);
@@ -117,52 +121,61 @@ int main(void) {
     assert(ctrl->raw_r2 == 220);
     uint32_t out_btn = 0;
     memcpy(&out_btn, pdata, 4);
-    assert(out_btn == 0x00000800u); /* R1 preserved, R2 + Cross masked */
-    assert(pdata[8] == 0 && pdata[9] == 0); /* analog L2/R2 zeroed */
+    assert(out_btn == 0x00000800u);
+    assert(pdata[8] == 0 && pdata[9] == 0);
 
-    /* 2) Setup mock blips */
+    /* 2) Mock blips */
     memset(g_blips, 0, sizeof g_blips);
     memset(g_p68, 0, sizeof g_p68);
     g_p68[0].f5c = 0.0f; g_p68[0].b64 = 16; /* hidden ATM idx=993 */
     g_p68[1].f5c = 1.0f; g_p68[1].b64 = 0;  /* visible Mission idx=15 */
-    g_p68[2].f5c = 0.2f; g_p68[2].b64 = 16; /* out-of-bounds idx=3500 */
+    g_p68[2].f5c = 0.2f; g_p68[2].b64 = 16; /* OOB idx=3500 */
+    g_p68[3].f5c = 1.0f; g_p68[3].b64 = 0;  /* Marked Destination idx=29 */
+    g_p68[4].f5c = 1.0f; g_p68[4].b64 = 0;  /* Waypoint idx=40 */
 
-    g_blips[0].p68 = &g_p68[0]; g_blips[0].i94 = -25; g_blips[0].handle = (993u << 8) | 0u;
-    g_blips[1].p68 = &g_p68[1]; g_blips[1].i94 = -100; g_blips[1].handle = (15u << 8) | 1u;
-    g_blips[2].p68 = NULL;      g_blips[2].i94 = -25; g_blips[2].handle = (223u << 8) | 2u;
-    g_blips[3].p68 = &g_p68[2]; g_blips[3].i94 = -25; g_blips[3].handle = (3500u << 8) | 3u;
+    g_blips[0].p68 = &g_p68[0]; g_blips[0].i94 = -25;  g_blips[0].cat = 0x52262ADBu; g_blips[0].handle = (993u << 8) | 0u;
+    g_blips[1].p68 = &g_p68[1]; g_blips[1].i94 = -100; g_blips[1].cat = 0xFC265F46u; g_blips[1].handle = (15u << 8) | 1u;
+    g_blips[2].p68 = NULL;      g_blips[2].i94 = -25;  g_blips[2].cat = 0x11111111u; g_blips[2].handle = (223u << 8) | 2u;
+    g_blips[3].p68 = &g_p68[2]; g_blips[3].i94 = -25;  g_blips[3].cat = 0x3DDBBB72u; g_blips[3].handle = (3500u << 8) | 3u;
+    g_blips[4].p68 = &g_p68[3]; g_blips[4].i94 = -100; g_blips[4].cat = QNAV_CAT_MARKED_DEST; g_blips[4].handle = (29u << 8) | 4u;
+    g_blips[5].p68 = &g_p68[4]; g_blips[5].i94 = -100; g_blips[5].cat = QNAV_CAT_WAYPOINT;    g_blips[5].handle = (40u << 8) | 5u;
 
     typedef void (*foreach_fn)(void *, void *, cb_fn, uint32_t);
     foreach_fn qh = (foreach_fn)(uintptr_t)qn_cave;
     struct mock_ctx ctx = { {0}, &g_orig_filter };
 
-    /* Passthrough (filter_active == 0) */
-    g_cb_calls = 0;
-    qh(NULL, &ctx, mock_orig_cb, QNAV_LAYER_QUICKNAV);
-    assert(g_cb_calls == 4);
-    assert(g_seen_filter == &g_orig_filter);
-    assert(g_seen_b64[0] == 16 && g_seen_b64[1] == 0);
-
-    /* Filtered with edge_arrows == 1: ONLY idx=993 shown with -100 */
+    /* 3) Even with filter_active == 1, state == 0 MUST pass straight through untouched! */
     ctrl->allowed_bitset[993u >> 3] |= (uint8_t)(1u << (993u & 7u));
     ctrl->edge_arrows = 1;
     ctrl->filter_active = 1;
+    g_mock_qn_state = 0;
     g_cb_calls = 0;
     qh(NULL, &ctx, mock_orig_cb, QNAV_LAYER_QUICKNAV);
-    assert(g_cb_calls == 4);
+    assert(g_cb_calls == 6);
+    assert(g_seen_filter == &g_orig_filter);
+    assert(g_seen_b64[0] == 16 && g_seen_b64[1] == 0);
+    assert(ctrl->shown_calls == 0 && ctrl->hidden_calls == 0);
+
+    /* 4) Now state == 4 (Quick Nav held): ATM shown with -100, Mission hidden, Marked & Waypoint preserved! */
+    g_mock_qn_state = 4;
+    g_cb_calls = 0;
+    qh(NULL, &ctx, mock_orig_cb, QNAV_LAYER_QUICKNAV);
+    assert(g_cb_calls == 6);
     assert(g_seen_filter == &ctrl->allow_all_filter);
-    assert(ctx.filter_ptr == &g_orig_filter); /* restored! */
+    assert(ctx.filter_ptr == &g_orig_filter);
     assert(g_seen_b64[0] == 0 && g_seen_f5c[0] == 1.0f && g_seen_i94[0] == -100);
-    assert(g_seen_b64[1] == 16); /* mission hidden */
-    assert(g_seen_b64[2] == 255); /* NULL p68 skipped safely */
-    assert(g_seen_b64[3] == 16); /* OOB idx hidden safely */
+    assert(g_seen_b64[1] == 16);
+    assert(g_seen_b64[2] == 255);
+    assert(g_seen_b64[3] == 16);
+    assert(g_seen_b64[4] == 0 && g_seen_i94[4] == -100); /* Marked Destination preserved */
+    assert(g_seen_b64[5] == 0 && g_seen_i94[5] == -100); /* Waypoint preserved */
     assert(ctrl->shown_calls == 1 && ctrl->hidden_calls == 2);
 
-    /* Originals 100% restored! */
+    /* Originals 100% restored */
     assert(g_p68[0].b64 == 16 && g_p68[0].f5c == 0.0f && g_blips[0].i94 == -25);
     assert(g_p68[1].b64 == 0  && g_p68[1].f5c == 1.0f && g_blips[1].i94 == -100);
 
-    /* Filtered with edge_arrows == 0: idx=993 uses -25 */
+    /* edge_arrows == 0 -> ATM uses -25 */
     ctrl->edge_arrows = 0;
     qh(NULL, &ctx, mock_orig_cb, QNAV_LAYER_QUICKNAV);
     assert(g_seen_i94[0] == -25);

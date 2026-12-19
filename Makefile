@@ -35,7 +35,7 @@ build/ps5/qnav_hook.o: src/cave/qnav_hook.S
 $(PS5_QN_H): build/ps5/qnav_hook.o tools/gen_cave.py
 	$(PYTHON) tools/gen_cave.py $< $@ QNAV_HOOK
 
-$(TARGET): src/main.c src/klock.c src/klock.h src/version.h src/qnav_ctrl.h src/cave_find.h src/filters.h $(PS5_PAD_H) $(PS5_QN_H)
+$(TARGET): src/main.c src/klock.c src/klock.h src/version.h src/qnav_ctrl.h src/cave_find.h src/filters.h src/veh_db.h $(PS5_PAD_H) $(PS5_QN_H)
 	$(CC) $(CFLAGS) -Isrc -Ibuild/ps5 -o $@ src/main.c src/klock.c -lkernel_sys -lpthread -lkernel
 
 T := build/test
@@ -54,7 +54,7 @@ build/test/qnav_hook.o: src/cave/qnav_hook.S
 $(TST_QN_H): build/test/qnav_hook.o tools/gen_cave.py
 	$(PYTHON) tools/gen_cave.py $< $@ QNAV_HOOK
 
-$(T)/filters: tests/filters_test.c src/filters.h src/qnav_ctrl.h | $(T)
+$(T)/filters: tests/filters_test.c src/filters.h src/qnav_ctrl.h src/veh_db.h | $(T)
 	$(HOSTCC) $(HOSTCFLAGS) -Isrc -o $@ $<
 
 $(T)/cave_find: tests/cave_find_test.c src/cave_find.h | $(T)

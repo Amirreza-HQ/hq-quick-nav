@@ -29,11 +29,13 @@ qnav_foreach_hook:
 
     movq  %rsi, %rbx                /* save ctx */
     movq  0x30(%rbx), %r12          /* save orig ctx->filter_ptr */
+    movq  %r12, 0x78(%r13)          /* ctrl->saved_filter_ptr = orig */
     leaq  0x80(%r13), %rax          /* &ctrl->allow_all_filter */
     movq  %rax, 0x30(%rbx)
     leaq  qnav_blip_cb(%rip), %rdx  /* wrap per-blip callback */
     callq *0x10(%r13)               /* orig_foreach(blip_mgr, ctx, qnav_blip_cb, layer) */
     movq  %r12, 0x30(%rbx)          /* restore orig ctx->filter_ptr */
+    movq  $0, 0x78(%r13)            /* clear saved_filter_ptr */
     popq  %r13
     popq  %r12
     popq  %rbx
@@ -84,13 +86,13 @@ qnav_blip_cb:
     movl   0x140(%r12), %eax
     shrl   $8, %eax
     cmpl   $3300, %eax
-    jae    .Lhide
+    jae    .Lnot_allowed
     movl   %eax, %ecx
     shrl   $3, %ecx
     movzbl 0x100(%r13,%rcx,1), %edx
     andl   $7, %eax
     btl    %eax, %edx
-    jnc    .Lhide
+    jnc    .Lnot_allowed
 
     /* Show marker (force p68 visible + opacity 1.0f + optional 360 edge arrow) */
     movb   $0, 0x64(%rbx)
@@ -102,6 +104,46 @@ qnav_blip_cb:
     movl   %eax, 0x94(%r12)
     incl   0x48(%r13)               /* shown_calls++ */
     jmp    .Lcall_orig
+
+.Lnot_allowed:
+    /* If overlay_vanilla == 0, hide immediately. */
+    cmpl   $0, 0x70(%r13)
+    je     .Lhide
+
+    /* Overlay mode: check saved vanilla ctx->filter_ptr (without clobbering %rdi/%rsi). */
+    movq   0x78(%r13), %rax         /* saved_filter_ptr */
+    testq  %rax, %rax
+    jz     .Lcb_pass                /* null filter_ptr -> vanilla allows everything */
+
+    movl   0x04(%rax), %ecx         /* fp->cnt */
+    movq   0x08(%rax), %rdx         /* fp->ptr (uint32_t *cats) */
+    movzbl 0x10(%rax), %r8d         /* fp->is_blacklist */
+    movl   0x110(%r12), %r9d        /* blip->cat */
+
+    testl  %ecx, %ecx
+    jz     .Lvan_not_found
+    testq  %rdx, %rdx
+    jz     .Lvan_not_found
+    cmpl   $64, %ecx                /* safety cap */
+    jbe    .Lvan_loop
+    movl   $64, %ecx
+
+.Lvan_loop:
+    cmpl   %r9d, (%rdx)
+    je     .Lvan_found
+    addq   $4, %rdx
+    decl   %ecx
+    jnz    .Lvan_loop
+
+.Lvan_not_found:
+    testl  %r8d, %r8d               /* is_blacklist != 0 and not found -> vanilla pass */
+    jnz    .Lcb_pass
+    jmp    .Lhide                   /* whitelist and not found -> hide */
+
+.Lvan_found:
+    testl  %r8d, %r8d               /* is_blacklist != 0 and found -> hide */
+    jnz    .Lhide
+    jmp    .Lcb_pass                /* whitelist and found -> vanilla pass */
 
 .Lhide:
     movb   $16, 0x64(%rbx)          /* hide marker */

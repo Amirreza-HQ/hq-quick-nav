@@ -5,216 +5,509 @@
 #include <stdio.h>
 #include <string.h>
 #include "qnav_ctrl.h"
+#include "veh_db.h"
 
-/* Verified GTA VI PPSA38500 01.002.001 blip category & style hashes */
-#define QNAV_CAT_GAS_FOOD      0x3DDBBB72u
-#define QNAV_CAT_SHOPS_AUTO    0x6C0F5967u
-#define QNAV_CAT_ACTIVITIES    0x3E163046u
-#define QNAV_CAT_ROBBERIES     0x1F5E72FDu
-#define QNAV_CAT_HEISTS        0x59F93835u
-#define QNAV_CAT_GARAGES       0xA7BCE98Fu
-#define QNAV_CAT_MISC_ATM      0x52262ADBu
+/* Verified GTA VI PPSA38500 01.002.001 blip category hashes */
+#define QNAV_CAT_GAS_FOOD         0x3DDBBB72u
+#define QNAV_CAT_SHOPS_AUTO       0x6C0F5967u
+#define QNAV_CAT_ACTIVITIES       0x3E163046u
+#define QNAV_CAT_ACT_EXTRA        0x0537AEB1u
+#define QNAV_CAT_SMASH_GRAB       0x1F5E72FDu
+#define QNAV_CAT_ILLEGAL_OPS      0x59F93835u
+#define QNAV_CAT_FENCES           0xB73EA7D6u
+#define QNAV_CAT_TRANSIT          0xBEFAFEB2u
+#define QNAV_CAT_MISC             0x52262ADBu
+#define QNAV_CAT_MISSIONS_EXPL    0xD747071Fu
 
-#define QNAV_STYLE_ATM         0xB3A91E6Du
-#define QNAV_STYLE_GAS         0x6A226E4Eu
+/* Verified GTA VI blip style hashes */
+#define QNAV_STYLE_GAS            0x6A226E4Eu
+#define QNAV_STYLE_EV             0x9E25E68Du
+#define QNAV_STYLE_ATM            0xB3A91E6Du
+#define QNAV_STYLE_GYM            0x7AE756E4u
+#define QNAV_STYLE_PAY_N_SPRAY    0x40523E2Eu
+#define QNAV_STYLE_CAR_WASH       0xC3FC38E7u
+#define QNAV_STYLE_RENTAL_1       0x9FB3E473u
+#define QNAV_STYLE_RENTAL_2       0x0605EE31u
+#define QNAV_STYLE_STICKUP        0x48B01986u
+#define QNAV_STYLE_PAWN           0x6A1DF6ABu
+#define QNAV_STYLE_JEWELRY_1      0xB3BC59B5u
+#define QNAV_STYLE_JEWELRY_2      0x9AF6BE37u
+#define QNAV_STYLE_GUNS_1         0x66DB6F9Du
+#define QNAV_STYLE_GUNS_2         0x1B10D40Cu
+#define QNAV_STYLE_STREET_FOOD_1  0xDA590E4Cu
+#define QNAV_STYLE_STREET_FOOD_2  0xFBE40359u
+#define QNAV_STYLE_BUS_TRAIN      0x99514BBEu
+#define QNAV_STYLE_FERRY          0xE221A045u
+#define QNAV_STYLE_CROSSTOWN      0xC55BD936u
+#define QNAV_STYLE_ROB_PURP_VEH_1 0x3F11EF08u
+#define QNAV_STYLE_ROB_PURP_VEH_2 0x0D26C6C3u
+#define QNAV_STYLE_ROB_PURP_3     0x4AF57DF0u
+#define QNAV_STYLE_ROB_PURP_4     0x620D447Du
+#define QNAV_STYLE_ROB_PURP_5     0x46D5D7ECu
+#define QNAV_STYLE_FENCE_TYRONE   0xFBC68663u
+#define QNAV_STYLE_FENCE_DUNK     0x2ACF9578u
+#define QNAV_STYLE_FENCE_MOSES    0x1BB6695Du
+
+/* Verified GTA VI blip tag hashes */
+#define QNAV_TAG_GAS              0x8BAD379Eu
+#define QNAV_TAG_ATM              0x3C957DC2u
+#define QNAV_TAG_PAY_N_SPRAY      0x21EF9AE7u
+#define QNAV_TAG_MOD_SHOP         0x87F0F086u
+#define QNAV_TAG_STYLE            0xB10E6543u
+#define QNAV_TAG_GUNS             0xA9A22479u
+#define QNAV_TAG_EXPL_1           0x6BA058BFu
+#define QNAV_TAG_EXPL_2           0xFC76F7A8u
+#define QNAV_TAG_ROB_PURP_1       0x567F3AC3u
+#define QNAV_TAG_ROB_PURP_2       0xA2814CC7u
+#define QNAV_TAG_SMASH_GRAB       0xDE6E2C29u
+#define QNAV_TAG_GOODS_FENCE      0xEB340AEAu
+#define QNAV_TAG_VEH_DROPOFF      0x464D6249u
 
 /* Native DualSense button tokens verified in the GXT2 bank */
-#define QNAV_TOK_L2_R2         "~INPUT_SCRIPT_LT~~INPUT_SCRIPT_RT~"
-#define QNAV_TOK_TRIANGLE      "~INPUT_FRONTEND_Y~"
-#define QNAV_TOK_CROSS         "~INPUT_FRONTEND_ACCEPT~"
+#define QNAV_TOK_L2_R2            "~INPUT_SCRIPT_LT~~INPUT_SCRIPT_RT~"
+#define QNAV_TOK_TRIANGLE         "~INPUT_FRONTEND_Y~"
+#define QNAV_TOK_CROSS            "~INPUT_FRONTEND_ACCEPT~"
+
+#define QNAV_MAX_BLIP_TAGS        8u
+#define QNAV_TIER_COUNT           3
+#define QNAV_AUTO_NEARBY_CAP      32
+#define QNAV_ROB_POOL_CAP         128
 
 enum qnav_preset {
     QNAV_PRESET_VANILLA = 0,
-    QNAV_PRESET_ALL_NEARBY,
-    QNAV_PRESET_ATM_GAS,
+    QNAV_PRESET_QUICK_VANILLA,
+    QNAV_PRESET_AUTO_TRANSIT,
+    QNAV_PRESET_UTILITIES,
+    QNAV_PRESET_EXPLORATION,
     QNAV_PRESET_ROBBERIES,
-    QNAV_PRESET_SHOPS_AUTO,
-    QNAV_PRESET_FOOD_STORES,
-    QNAV_PRESET_ACTIVITIES,
     QNAV_PRESET_COUNT
 };
 
-enum qnav_range_tier {
-    QNAV_RANGE_CLOSEST = 0,
-    QNAV_RANGE_NEAR,
-    QNAV_RANGE_MAX,
-    QNAV_RANGE_COUNT
-};
-
 struct qnav_preset_def {
-    const char          *name;
-    enum qnav_range_tier def_range;
-    uint8_t              def_edge;
+    const char *name;
+    uint8_t     has_tiers;
+    uint8_t     overlay;
+    uint8_t     def_edge;
 };
 
 static const struct qnav_preset_def QNAV_PRESETS[QNAV_PRESET_COUNT] = {
-    { "Vanilla",              QNAV_RANGE_CLOSEST, 0 },
-    { "All Nearby",           QNAV_RANGE_CLOSEST, 0 },
-    { "ATM & Gas",            QNAV_RANGE_CLOSEST, 1 },
-    { "Robberies & Heists",   QNAV_RANGE_CLOSEST, 1 },
-    { "Shops & Auto",         QNAV_RANGE_CLOSEST, 1 },
-    { "Food & Stores",        QNAV_RANGE_CLOSEST, 0 },
-    { "Activities & Garages", QNAV_RANGE_CLOSEST, 1 },
+    { "Vanilla",         0, 0, 0 },
+    { "Quick + Vanilla", 0, 1, 1 },
+    { "Auto & Transit",  0, 0, 1 },
+    { "Utilities",       1, 0, 0 },
+    { "Exploration",     1, 0, 1 },
+    { "Robberies",       1, 0, 1 },
 };
-
-static inline int32_t qnav_preset_cap(int preset, const struct qnav_cfg *cfg) {
-    if (!cfg) return 10;
-    switch (preset) {
-        case QNAV_PRESET_ALL_NEARBY: return cfg->max_all_nearby;
-        case QNAV_PRESET_ATM_GAS:    return cfg->max_atm_gas;
-        case QNAV_PRESET_ROBBERIES:  return cfg->max_robberies;
-        case QNAV_PRESET_SHOPS_AUTO: return cfg->max_shops;
-        case QNAV_PRESET_FOOD_STORES:return cfg->max_food;
-        case QNAV_PRESET_ACTIVITIES: return cfg->max_activities;
-        default:                     return 0;
-    }
-}
-
-static inline int qnav_range_label(int tier, const struct qnav_cfg *cfg, char *out, size_t cap) {
-    if (!out || !cap) return 0;
-    if (tier == QNAV_RANGE_CLOSEST)
-        return snprintf(out, cap, "Closest");
-    if (tier == QNAV_RANGE_NEAR)
-        return snprintf(out, cap, "%dm", cfg ? (int)cfg->range_near_m : 600);
-    return snprintf(out, cap, "%dm", cfg ? (int)cfg->range_max_m : 1500);
-}
-
-static inline int qnav_blip_matches(int preset, uint32_t cat, uint32_t style) {
-    switch (preset) {
-        case QNAV_PRESET_ALL_NEARBY:
-            return style == QNAV_STYLE_ATM ||
-                   cat == QNAV_CAT_GAS_FOOD ||
-                   cat == QNAV_CAT_SHOPS_AUTO ||
-                   cat == QNAV_CAT_ACTIVITIES ||
-                   cat == QNAV_CAT_ROBBERIES ||
-                   cat == QNAV_CAT_HEISTS ||
-                   cat == QNAV_CAT_GARAGES;
-        case QNAV_PRESET_ATM_GAS:
-            return style == QNAV_STYLE_ATM || style == QNAV_STYLE_GAS;
-        case QNAV_PRESET_ROBBERIES:
-            return cat == QNAV_CAT_ROBBERIES || cat == QNAV_CAT_HEISTS;
-        case QNAV_PRESET_SHOPS_AUTO:
-            return cat == QNAV_CAT_SHOPS_AUTO;
-        case QNAV_PRESET_FOOD_STORES:
-            return cat == QNAV_CAT_GAS_FOOD && style != QNAV_STYLE_GAS;
-        case QNAV_PRESET_ACTIVITIES:
-            return cat == QNAV_CAT_ACTIVITIES || cat == QNAV_CAT_GARAGES;
-        default:
-            return 0;
-    }
-}
 
 struct qnav_blip_info {
     uint32_t idx;
     uint32_t cat;
     uint32_t style;
-    float    dist_sq;
+    uint32_t tags[QNAV_MAX_BLIP_TAGS];
+    uint8_t  tag_cnt;
     uint8_t  valid;
+    uint16_t pad;
+    float    dist_sq;
 };
 
-/* Builds the 416-byte bitset for `preset` and `range_tier`:
- *  - QNAV_RANGE_CLOSEST: 1 closest blip per unique style_hash within range_max_m, sorted ascending & capped.
- *  - QNAV_RANGE_NEAR:    nearest matching blips within range_near_m, capped.
- *  - QNAV_RANGE_MAX:     nearest matching blips within range_max_m, capped.
- */
+struct qnav_eval_ctx {
+    uint8_t veh_class;
+    uint8_t veh_is_ev;
+    uint8_t veh_dropoff_active;
+};
+
+static inline int qnav_blip_has_tag(const struct qnav_blip_info *b, uint32_t tag) {
+    uint8_t n = b->tag_cnt;
+    if (n > QNAV_MAX_BLIP_TAGS) n = QNAV_MAX_BLIP_TAGS;
+    for (uint8_t i = 0; i < n; i++) {
+        if (b->tags[i] == tag) return 1;
+    }
+    return 0;
+}
+
+static inline int qnav_is_purple_veh_robbery_style(uint32_t style) {
+    return style == QNAV_STYLE_ROB_PURP_VEH_1 || style == QNAV_STYLE_ROB_PURP_VEH_2;
+}
+
+static inline int qnav_blip_matches_group(const struct qnav_blip_info *b, uint32_t gid,
+                                          const struct qnav_eval_ctx *ctx) {
+    if (!b || !b->valid) return 0;
+    uint32_t c = b->cat;
+    uint32_t s = b->style;
+    switch (gid) {
+        case QNAV_GRP_GAS:
+            return s == QNAV_STYLE_GAS || qnav_blip_has_tag(b, QNAV_TAG_GAS);
+        case QNAV_GRP_EV:
+            return s == QNAV_STYLE_EV;
+        case QNAV_GRP_ATM:
+            return s == QNAV_STYLE_ATM || qnav_blip_has_tag(b, QNAV_TAG_ATM);
+        case QNAV_GRP_GYM:
+            return s == QNAV_STYLE_GYM;
+        case QNAV_GRP_PAY_N_SPRAY:
+            return s == QNAV_STYLE_PAY_N_SPRAY || qnav_blip_has_tag(b, QNAV_TAG_PAY_N_SPRAY);
+        case QNAV_GRP_MOD_SHOP:
+            return qnav_blip_has_tag(b, QNAV_TAG_MOD_SHOP);
+        case QNAV_GRP_SPECIALTY_MOD:
+            return qnav_blip_has_tag(b, QNAV_TAG_MOD_SHOP) &&
+                   ctx && ctx->veh_class != QNAV_VCLS_UNKNOWN &&
+                   qnav_style_matches_veh_specialty(s, ctx->veh_class);
+        case QNAV_GRP_CAR_WASH:
+            return s == QNAV_STYLE_CAR_WASH;
+        case QNAV_GRP_TRANSIT:
+            return c == QNAV_CAT_TRANSIT ||
+                   s == QNAV_STYLE_BUS_TRAIN ||
+                   s == QNAV_STYLE_FERRY ||
+                   s == QNAV_STYLE_CROSSTOWN;
+        case QNAV_GRP_RENTAL:
+            return s == QNAV_STYLE_RENTAL_1 || s == QNAV_STYLE_RENTAL_2;
+        case QNAV_GRP_FOOD:
+            return c == QNAV_CAT_GAS_FOOD &&
+                   s != QNAV_STYLE_GAS &&
+                   s != QNAV_STYLE_CAR_WASH &&
+                   s != QNAV_STYLE_RENTAL_1 &&
+                   s != QNAV_STYLE_RENTAL_2;
+        case QNAV_GRP_STYLE:
+            return c == QNAV_CAT_SHOPS_AUTO && qnav_blip_has_tag(b, QNAV_TAG_STYLE);
+        case QNAV_GRP_GUNS:
+            return c == QNAV_CAT_SHOPS_AUTO &&
+                   (qnav_blip_has_tag(b, QNAV_TAG_GUNS) ||
+                    s == QNAV_STYLE_GUNS_1 || s == QNAV_STYLE_GUNS_2);
+        case QNAV_GRP_EXPLORATION:
+            if (c == QNAV_CAT_MISC) {
+                return s != QNAV_STYLE_ATM &&
+                       s != QNAV_STYLE_EV &&
+                       s != QNAV_STYLE_STREET_FOOD_1 &&
+                       s != QNAV_STYLE_STREET_FOOD_2;
+            }
+            if (c == QNAV_CAT_MISSIONS_EXPL) {
+                return qnav_blip_has_tag(b, QNAV_TAG_EXPL_1) ||
+                       qnav_blip_has_tag(b, QNAV_TAG_EXPL_2);
+            }
+            return 0;
+        case QNAV_GRP_ACTIVITIES:
+            return c == QNAV_CAT_ACTIVITIES || c == QNAV_CAT_ACT_EXTRA;
+        case QNAV_GRP_PAWN:
+            return s == QNAV_STYLE_PAWN;
+        case QNAV_GRP_JEWELRY:
+            return s == QNAV_STYLE_JEWELRY_1 || s == QNAV_STYLE_JEWELRY_2;
+        case QNAV_GRP_SMASH_GRAB:
+            return c == QNAV_CAT_SMASH_GRAB || qnav_blip_has_tag(b, QNAV_TAG_SMASH_GRAB);
+        case QNAV_GRP_ILLEGAL_OPS:
+            return c == QNAV_CAT_ILLEGAL_OPS;
+        case QNAV_GRP_ROB_PURPLE:
+            return qnav_blip_has_tag(b, QNAV_TAG_ROB_PURP_1) ||
+                   qnav_blip_has_tag(b, QNAV_TAG_ROB_PURP_2) ||
+                   s == QNAV_STYLE_ROB_PURP_VEH_1 ||
+                   s == QNAV_STYLE_ROB_PURP_VEH_2 ||
+                   s == QNAV_STYLE_ROB_PURP_3 ||
+                   s == QNAV_STYLE_ROB_PURP_4 ||
+                   s == QNAV_STYLE_ROB_PURP_5;
+        case QNAV_GRP_ROB_PURPLE_VEH:
+            return qnav_is_purple_veh_robbery_style(s);
+        case QNAV_GRP_STICKUPS:
+            return c == QNAV_CAT_GAS_FOOD && s == QNAV_STYLE_STICKUP;
+        case QNAV_GRP_GOODS_FENCE:
+            return c == QNAV_CAT_FENCES &&
+                   (qnav_blip_has_tag(b, QNAV_TAG_GOODS_FENCE) ||
+                    s == QNAV_STYLE_FENCE_TYRONE ||
+                    s == QNAV_STYLE_FENCE_DUNK);
+        case QNAV_GRP_VEH_DROPOFF:
+            return c == QNAV_CAT_FENCES &&
+                   (qnav_blip_has_tag(b, QNAV_TAG_VEH_DROPOFF) ||
+                    s == QNAV_STYLE_FENCE_MOSES);
+        default:
+            return 0;
+    }
+}
+
+static inline int qnav_blip_matches_rule(const struct qnav_blip_info *b, const struct qnav_rule *r,
+                                         const struct qnav_eval_ctx *ctx) {
+    if (!b || !b->valid || !r) return 0;
+    switch (r->kind) {
+        case QNAV_RULE_GROUP: return qnav_blip_matches_group(b, r->val, ctx);
+        case QNAV_RULE_CAT:   return b->cat == r->val;
+        case QNAV_RULE_STYLE: return b->style == r->val;
+        case QNAV_RULE_TAG:   return qnav_blip_has_tag(b, r->val);
+        default:              return 0;
+    }
+}
+
+static inline int qnav_blip_matches_list(const struct qnav_blip_info *b, const struct qnav_rule_list *rl,
+                                         const struct qnav_eval_ctx *ctx) {
+    if (!rl || rl->cnt <= 0) return 0;
+    for (int i = 0; i < rl->cnt; i++) {
+        if (qnav_blip_matches_rule(b, &rl->items[i], ctx)) return 1;
+    }
+    return 0;
+}
+
+static inline int qnav_rule_list_has_group(const struct qnav_rule_list *rl, uint32_t gid) {
+    if (!rl) return 0;
+    for (int i = 0; i < rl->cnt; i++) {
+        if (rl->items[i].kind == QNAV_RULE_GROUP && rl->items[i].val == gid) return 1;
+    }
+    return 0;
+}
+
+static inline int qnav_bs_get(const uint8_t bs[QNAV_BITSET_BYTES], uint32_t idx) {
+    return (idx < QNAV_MAX_BLIPS) ? ((bs[idx >> 3] >> (idx & 7u)) & 1u) : 0;
+}
+
+static inline int qnav_bs_set_unique(uint8_t bs[QNAV_BITSET_BYTES], uint32_t idx) {
+    if (idx >= QNAV_MAX_BLIPS) return 0;
+    uint8_t mask = (uint8_t)(1u << (idx & 7u));
+    if (bs[idx >> 3] & mask) return 0;
+    bs[idx >> 3] |= mask;
+    return 1;
+}
+
+static inline int qnav_find_closest_for_rule(const struct qnav_blip_info *items, size_t n_items,
+                                             const struct qnav_rule *rule,
+                                             const struct qnav_rule_list *exc,
+                                             const struct qnav_eval_ctx *ctx,
+                                             uint32_t *out_idx) {
+    int found = 0;
+    float best_d2 = 0.0f;
+    uint32_t best_idx = 0;
+    for (size_t i = 0; i < n_items; i++) {
+        const struct qnav_blip_info *b = &items[i];
+        if (!b->valid || b->idx >= QNAV_MAX_BLIPS) continue;
+        if (exc && qnav_blip_matches_list(b, exc, ctx)) continue;
+        if (!qnav_blip_matches_rule(b, rule, ctx)) continue;
+        if (!found || b->dist_sq < best_d2) {
+            found = 1;
+            best_d2 = b->dist_sq;
+            best_idx = b->idx;
+        }
+    }
+    if (found && out_idx) *out_idx = best_idx;
+    return found;
+}
+
+static inline int qnav_collect_sorted(const struct qnav_blip_info *items, size_t n_items,
+                                      const struct qnav_rule_list *inc,
+                                      const struct qnav_rule_list *exc,
+                                      const struct qnav_eval_ctx *ctx,
+                                      float max_d2, int use_max_d2,
+                                      uint32_t *out_idx, float *out_d2, int cap) {
+    int n = 0;
+    if (cap <= 0) return 0;
+    for (size_t i = 0; i < n_items; i++) {
+        const struct qnav_blip_info *b = &items[i];
+        if (!b->valid || b->idx >= QNAV_MAX_BLIPS) continue;
+        if (use_max_d2 && b->dist_sq > max_d2) continue;
+        if (exc && qnav_blip_matches_list(b, exc, ctx)) continue;
+        if (!qnav_blip_matches_list(b, inc, ctx)) continue;
+
+        /* Skip duplicate idx if already inserted */
+        int dup = 0;
+        for (int k = 0; k < n; k++) {
+            if (out_idx[k] == b->idx) { dup = 1; break; }
+        }
+        if (dup) continue;
+
+        if (n < cap || b->dist_sq < out_d2[n - 1]) {
+            int pos = (n < cap) ? n++ : (cap - 1);
+            while (pos > 0 && b->dist_sq < out_d2[pos - 1]) {
+                out_idx[pos] = out_idx[pos - 1];
+                out_d2[pos]  = out_d2[pos - 1];
+                pos--;
+            }
+            out_idx[pos] = b->idx;
+            out_d2[pos]  = b->dist_sq;
+        }
+    }
+    return n;
+}
+
+static inline int qnav_tier_count(const struct qnav_cfg *cfg, int tier_idx) {
+    if (!cfg) {
+        static const int def[3] = { 6, 10, 15 };
+        return def[tier_idx % QNAV_TIER_COUNT];
+    }
+    int idx = tier_idx % QNAV_TIER_COUNT;
+    if (idx < 0) idx = 0;
+    return qnav_clamp_i32(cfg->tier_counts[idx], 1, 64);
+}
+
 static inline int qnav_build_bitset(const struct qnav_blip_info *items, size_t n_items,
-                                    int preset, int range_tier, const struct qnav_cfg *cfg,
+                                    int preset, int tier_idx,
+                                    const struct qnav_cfg *cfg,
+                                    const struct qnav_eval_ctx *ctx,
                                     uint8_t out_bitset[QNAV_BITSET_BYTES]) {
     if (out_bitset) memset(out_bitset, 0, QNAV_BITSET_BYTES);
-    if (!items || !n_items || !out_bitset || preset <= QNAV_PRESET_VANILLA || preset >= QNAV_PRESET_COUNT)
+    if (!items || !n_items || !cfg || !out_bitset ||
+        preset <= QNAV_PRESET_VANILLA || preset >= QNAV_PRESET_COUNT) {
         return 0;
-
-    int32_t max_count = qnav_preset_cap(preset, cfg);
-    if (max_count <= 0) return 0;
-    if (max_count > 64) max_count = 64;
-
-    float near_m = cfg ? (float)cfg->range_near_m : 600.0f;
-    float max_m  = cfg ? (float)cfg->range_max_m  : 1500.0f;
-    float lim_m  = (range_tier == QNAV_RANGE_NEAR) ? near_m : max_m;
-    float lim_d2 = lim_m * lim_m;
-
-    uint32_t best_idx[64];
-    float    best_d2[64];
-    int      n_best = 0;
-
-    if (range_tier == QNAV_RANGE_CLOSEST) {
-        /* Keep the closest blip per unique style_hash within range_max_m. */
-        uint32_t st_hash[96];
-        uint32_t st_idx[96];
-        float    st_d2[96];
-        int      n_styles = 0;
-
-        for (size_t i = 0; i < n_items; i++) {
-            const struct qnav_blip_info *b = &items[i];
-            if (!b->valid || b->idx >= QNAV_MAX_BLIPS) continue;
-            if (!qnav_blip_matches(preset, b->cat, b->style)) continue;
-            if (b->dist_sq > lim_d2) continue;
-
-            int found = -1;
-            for (int k = 0; k < n_styles; k++) {
-                if (st_hash[k] == b->style) { found = k; break; }
-            }
-            if (found >= 0) {
-                if (b->dist_sq < st_d2[found]) {
-                    st_idx[found] = b->idx;
-                    st_d2[found]  = b->dist_sq;
-                }
-            } else if (n_styles < 96) {
-                st_hash[n_styles] = b->style;
-                st_idx[n_styles]  = b->idx;
-                st_d2[n_styles]   = b->dist_sq;
-                n_styles++;
-            }
-        }
-
-        for (int i = 0; i < n_styles; i++) {
-            if (n_best < max_count || st_d2[i] < best_d2[n_best - 1]) {
-                int pos = n_best < max_count ? n_best++ : (max_count - 1);
-                while (pos > 0 && st_d2[i] < best_d2[pos - 1]) {
-                    best_idx[pos] = best_idx[pos - 1];
-                    best_d2[pos]  = best_d2[pos - 1];
-                    pos--;
-                }
-                best_idx[pos] = st_idx[i];
-                best_d2[pos]  = st_d2[i];
-            }
-        }
-    } else {
-        for (size_t i = 0; i < n_items; i++) {
-            const struct qnav_blip_info *b = &items[i];
-            if (!b->valid || b->idx >= QNAV_MAX_BLIPS) continue;
-            if (!qnav_blip_matches(preset, b->cat, b->style)) continue;
-            if (b->dist_sq > lim_d2) continue;
-
-            if (n_best < max_count || b->dist_sq < best_d2[n_best - 1]) {
-                int pos = n_best < max_count ? n_best++ : (max_count - 1);
-                while (pos > 0 && b->dist_sq < best_d2[pos - 1]) {
-                    best_idx[pos] = best_idx[pos - 1];
-                    best_d2[pos]  = best_d2[pos - 1];
-                    pos--;
-                }
-                best_idx[pos] = b->idx;
-                best_d2[pos]  = b->dist_sq;
-            }
-        }
     }
 
-    for (int i = 0; i < n_best; i++) {
-        uint32_t idx = best_idx[i];
-        out_bitset[idx >> 3] |= (uint8_t)(1u << (idx & 7u));
+    struct qnav_eval_ctx zero_ctx = { 0, 0, 0 };
+    if (!ctx) ctx = &zero_ctx;
+
+    int selected = 0;
+
+    if (preset == QNAV_PRESET_QUICK_VANILLA) {
+        int has_gas = qnav_rule_list_has_group(&cfg->quick_inc, QNAV_GRP_GAS);
+        int has_ev  = qnav_rule_list_has_group(&cfg->quick_inc, QNAV_GRP_EV);
+        int fuel_pair = has_gas && has_ev;
+
+        for (int i = 0; i < cfg->quick_inc.cnt; i++) {
+            const struct qnav_rule *r = &cfg->quick_inc.items[i];
+            if (fuel_pair && r->kind == QNAV_RULE_GROUP && r->val == QNAV_GRP_GAS) {
+                if (ctx->veh_is_ev) continue; /* handled by EV slot */
+            }
+            if (fuel_pair && r->kind == QNAV_RULE_GROUP && r->val == QNAV_GRP_EV) {
+                if (!ctx->veh_is_ev) continue;
+                uint32_t idx = 0;
+                if (qnav_find_closest_for_rule(items, n_items, r, &cfg->quick_exc, ctx, &idx)) {
+                    selected += qnav_bs_set_unique(out_bitset, idx);
+                } else {
+                    /* Fallback to closest Gas Station if no EV chargers are streamed yet */
+                    struct qnav_rule gas_r = { QNAV_RULE_GROUP, QNAV_GRP_GAS };
+                    if (qnav_find_closest_for_rule(items, n_items, &gas_r, &cfg->quick_exc, ctx, &idx))
+                        selected += qnav_bs_set_unique(out_bitset, idx);
+                }
+                continue;
+            }
+            uint32_t idx = 0;
+            if (qnav_find_closest_for_rule(items, n_items, r, &cfg->quick_exc, ctx, &idx))
+                selected += qnav_bs_set_unique(out_bitset, idx);
+        }
+        return selected;
     }
-    return n_best;
+
+    if (preset == QNAV_PRESET_AUTO_TRANSIT) {
+        for (int i = 0; i < cfg->auto_closest_inc.cnt; i++) {
+            uint32_t idx = 0;
+            if (qnav_find_closest_for_rule(items, n_items, &cfg->auto_closest_inc.items[i],
+                                           &cfg->auto_exc, ctx, &idx)) {
+                selected += qnav_bs_set_unique(out_bitset, idx);
+            }
+        }
+        float r = (float)cfg->auto_nearby_radius_m;
+        float max_d2 = r * r;
+        uint32_t nidx[QNAV_AUTO_NEARBY_CAP];
+        float    nd2[QNAV_AUTO_NEARBY_CAP];
+        int nn = qnav_collect_sorted(items, n_items, &cfg->auto_nearby_inc, &cfg->auto_exc,
+                                     ctx, max_d2, 1, nidx, nd2, QNAV_AUTO_NEARBY_CAP);
+        for (int i = 0; i < nn; i++)
+            selected += qnav_bs_set_unique(out_bitset, nidx[i]);
+        return selected;
+    }
+
+    if (preset == QNAV_PRESET_UTILITIES || preset == QNAV_PRESET_EXPLORATION) {
+        int n_want = qnav_tier_count(cfg, tier_idx);
+        const struct qnav_rule_list *inc = (preset == QNAV_PRESET_UTILITIES) ? &cfg->util_inc : &cfg->expl_inc;
+        const struct qnav_rule_list *exc = (preset == QNAV_PRESET_UTILITIES) ? &cfg->util_exc : &cfg->expl_exc;
+        uint32_t bidx[64];
+        float    bd2[64];
+        int nb = qnav_collect_sorted(items, n_items, inc, exc, ctx, 0.0f, 0, bidx, bd2, n_want);
+        for (int i = 0; i < nb; i++)
+            selected += qnav_bs_set_unique(out_bitset, bidx[i]);
+        return selected;
+    }
+
+    if (preset == QNAV_PRESET_ROBBERIES) {
+        int n_want = qnav_tier_count(cfg, tier_idx);
+        uint32_t ta_i[QNAV_ROB_POOL_CAP], tb_i[QNAV_ROB_POOL_CAP], tc_i[QNAV_ROB_POOL_CAP], td_i[QNAV_ROB_POOL_CAP];
+        float    ta_d[QNAV_ROB_POOL_CAP], tb_d[QNAV_ROB_POOL_CAP], tc_d[QNAV_ROB_POOL_CAP], td_d[QNAV_ROB_POOL_CAP];
+
+        int na = qnav_collect_sorted(items, n_items, &cfg->rob_tier_a, &cfg->rob_exc, ctx, 0.0f, 0, ta_i, ta_d, QNAV_ROB_POOL_CAP);
+        int nb = qnav_collect_sorted(items, n_items, &cfg->rob_tier_b, &cfg->rob_exc, ctx, 0.0f, 0, tb_i, tb_d, QNAV_ROB_POOL_CAP);
+        int nc = qnav_collect_sorted(items, n_items, &cfg->rob_tier_c, &cfg->rob_exc, ctx, 0.0f, 0, tc_i, tc_d, QNAV_ROB_POOL_CAP);
+        int nd = qnav_collect_sorted(items, n_items, &cfg->rob_tier_d, &cfg->rob_exc, ctx, 0.0f, 0, td_i, td_d, QNAV_ROB_POOL_CAP);
+
+        /* Priority bitset tracks robbery targets separately from always-on fences. */
+        uint8_t rob_picked[QNAV_BITSET_BYTES];
+        memset(rob_picked, 0, sizeof rob_picked);
+        int rsel = 0;
+
+        /* 1) Guarantee up to 1 closest from each available Tier A, B, and C. */
+        if (na > 0 && rsel < n_want && qnav_bs_set_unique(rob_picked, ta_i[0])) rsel++;
+        for (int i = 0; i < nb && rsel < n_want; i++) {
+            if (!qnav_bs_get(rob_picked, tb_i[i])) {
+                qnav_bs_set_unique(rob_picked, tb_i[i]);
+                rsel++;
+                break;
+            }
+        }
+        for (int i = 0; i < nc && rsel < n_want; i++) {
+            if (!qnav_bs_get(rob_picked, tc_i[i])) {
+                qnav_bs_set_unique(rob_picked, tc_i[i]);
+                rsel++;
+                break;
+            }
+        }
+
+        /* 2) Fill remaining slots up to n_want with closest remaining from A + B + C merged. */
+        int pa = 0, pb = 0, pc = 0;
+        while (rsel < n_want) {
+            while (pa < na && qnav_bs_get(rob_picked, ta_i[pa])) pa++;
+            while (pb < nb && qnav_bs_get(rob_picked, tb_i[pb])) pb++;
+            while (pc < nc && qnav_bs_get(rob_picked, tc_i[pc])) pc++;
+            if (pa >= na && pb >= nb && pc >= nc) break;
+
+            int best_t = -1;
+            float best_d = 0.0f;
+            if (pa < na) { best_t = 0; best_d = ta_d[pa]; }
+            if (pb < nb && (best_t < 0 || tb_d[pb] < best_d)) { best_t = 1; best_d = tb_d[pb]; }
+            if (pc < nc && (best_t < 0 || tc_d[pc] < best_d)) { best_t = 2; best_d = tc_d[pc]; }
+
+            uint32_t pick = (best_t == 0) ? ta_i[pa++] : (best_t == 1) ? tb_i[pb++] : tc_i[pc++];
+            if (qnav_bs_set_unique(rob_picked, pick)) rsel++;
+        }
+
+        /* 3) Fall back to Tier D (Stick-Ups) ONLY if A + B + C could not fill n_want. */
+        for (int i = 0; i < nd && rsel < n_want; i++) {
+            if (qnav_bs_set_unique(rob_picked, td_i[i])) rsel++;
+        }
+
+        for (size_t i = 0; i < QNAV_BITSET_BYTES; i++)
+            out_bitset[i] |= rob_picked[i];
+        selected = rsel;
+
+        /* 4) Always include 1 closest per rule in rob_always (default: Goods Fence). */
+        for (int i = 0; i < cfg->rob_always.cnt; i++) {
+            uint32_t idx = 0;
+            if (qnav_find_closest_for_rule(items, n_items, &cfg->rob_always.items[i],
+                                           &cfg->rob_exc, ctx, &idx)) {
+                selected += qnav_bs_set_unique(out_bitset, idx);
+            }
+        }
+
+        /* 5) Include 1 closest Vehicle Drop-Off ONLY if active within session window. */
+        if (ctx->veh_dropoff_active) {
+            for (int i = 0; i < cfg->rob_veh_dropoff.cnt; i++) {
+                uint32_t idx = 0;
+                if (qnav_find_closest_for_rule(items, n_items, &cfg->rob_veh_dropoff.items[i],
+                                               &cfg->rob_exc, ctx, &idx)) {
+                    selected += qnav_bs_set_unique(out_bitset, idx);
+                }
+            }
+        }
+        return selected;
+    }
+
+    return 0;
 }
 
 static inline int qnav_format_prompt(char *out, size_t cap, int preset, int count,
-                                     int range_tier, int edge_arrows, const struct qnav_cfg *cfg) {
+                                     int tier_idx, int edge_arrows,
+                                     const struct qnav_cfg *cfg,
+                                     const struct qnav_eval_ctx *ctx) {
     if (!out || !cap) return 0;
     if (preset <= QNAV_PRESET_VANILLA || preset >= QNAV_PRESET_COUNT) {
         return snprintf(out, cap, "Cycle  |  " QNAV_TOK_L2_R2 " HQ Nav: Vanilla");
     }
-    char rbuf[16];
-    qnav_range_label(range_tier, cfg, rbuf, sizeof rbuf);
+    const char *ev_tag = (preset == QNAV_PRESET_QUICK_VANILLA && ctx && ctx->veh_is_ev) ? " [EV]" : "";
+    if (!QNAV_PRESETS[preset].has_tiers) {
+        const char *plus = QNAV_PRESETS[preset].overlay ? "+" : "";
+        return snprintf(out, cap,
+            "Cycle  |  " QNAV_TOK_L2_R2 " %s%s (%s%d)  |  " QNAV_TOK_CROSS " 360: %s",
+            QNAV_PRESETS[preset].name, ev_tag, plus, count, edge_arrows ? "ON" : "OFF");
+    }
+    int n_want = qnav_tier_count(cfg, tier_idx);
     return snprintf(out, cap,
-        "Cycle  |  " QNAV_TOK_L2_R2 " %s (%d)  |  " QNAV_TOK_TRIANGLE " %s  |  " QNAV_TOK_CROSS " 360: %s",
-        QNAV_PRESETS[preset].name, count, rbuf, edge_arrows ? "ON" : "OFF");
+        "Cycle  |  " QNAV_TOK_L2_R2 " %s (%d)  |  " QNAV_TOK_TRIANGLE " Top %d  |  " QNAV_TOK_CROSS " 360: %s",
+        QNAV_PRESETS[preset].name, count, n_want, edge_arrows ? "ON" : "OFF");
 }

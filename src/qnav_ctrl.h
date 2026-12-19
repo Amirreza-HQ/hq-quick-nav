@@ -16,7 +16,7 @@
 #define QNAV_PROMPT_CAP         256u
 
 #define QNAV_CTRL_MAGIC         0x56414E51u /* "QNAV" */
-#define QNAV_CTRL_ABI_VER       2u
+#define QNAV_CTRL_ABI_VER       3u
 
 #define QNAV_CAT_MARKED_DEST    0xE2C1401Bu
 #define QNAV_CAT_WAYPOINT       0xD7CB96B5u
@@ -29,6 +29,18 @@
 #define QNAV_POI_MGR_ADDR       0x0B3940A0ULL
 #define QNAV_BLIP_MGR_PTR       0x0EB6F508ULL
 #define QNAV_BLIP_POOL_PTR      0x0EB69488ULL
+
+/* Live player vehicle detection (static eboot.bin .bss globals on 01.002.001) */
+#define QNAV_RADIO_OBJ_RVA      0xDCEC6C0ULL
+#define QNAV_RADIO_CUR_VEH_OFF  0xF98ULL
+#define QNAV_RADIO_LAST_VEH_OFF 0xFA0ULL
+#define QNAV_VEH_ECS_NCOMP_ADDR 0x0E0DBC74ULL
+#define QNAV_VEH_ECS_MAP_ADDR   0x0E0DBC80ULL
+#define QNAV_VEH_ECS_POOL_ADDR  0x0E0DBC90ULL
+#define QNAV_VEH_TYPE_MASK      0x003E0000u
+#define QNAV_VEH_TYPE_VAL       0x00040000u
+#define QNAV_VEH_COMP_MODEL     0x17u
+#define QNAV_VEH_MODEL_HASH_OFF 0x18ULL
 
 #define QNAV_FOREACH_CALL_ADDR  0x090DB83DULL
 #define QNAV_FOREACH_CALL_RVA   (QNAV_FOREACH_CALL_ADDR - QNAV_GAME_BASE)
@@ -56,7 +68,7 @@ struct qnav_filter_set {
     uint8_t  pad[7];
 };
 
-/* Shared control block mapped inside eboot.bin .bss tail (0xE7C7800..0xE7C7900). */
+/* Shared control block mapped inside eboot.bin .bss tail (0xE7C7800..0xE7C7A9F). */
 struct qnav_ctrl {
     uint32_t magic;            /* +0x00 */
     uint32_t version;          /* +0x04 */
@@ -80,7 +92,9 @@ struct qnav_ctrl {
     int32_t  primary_handle;   /* +0x5C */
     uint64_t pad_calls;        /* +0x60 */
     uint64_t qn_state_addr;    /* +0x68: pointer to *(0x0B3AB5C0) + 0x10 */
-    uint8_t  reserved70[0x10]; /* +0x70..0x7F */
+    uint32_t overlay_vanilla;  /* +0x70: 1 = overlay allowed_bitset on top of vanilla Quick Nav */
+    uint32_t pad74;            /* +0x74 */
+    uint64_t saved_filter_ptr; /* +0x78: original ctx->filter_ptr saved during ForEachBlip */
     struct qnav_filter_set allow_all_filter; /* +0x80..0x97 */
     uint8_t  reserved98[0x68]; /* +0x98..0xFF */
     uint8_t  allowed_bitset[QNAV_BITSET_BYTES]; /* +0x100..0x29F */
@@ -107,41 +121,299 @@ _Static_assert(offsetof(struct qnav_ctrl, raw_r2)           == 0x59, "raw_r2");
 _Static_assert(offsetof(struct qnav_ctrl, primary_handle)   == 0x5C, "primary_handle");
 _Static_assert(offsetof(struct qnav_ctrl, pad_calls)        == 0x60, "pad_calls");
 _Static_assert(offsetof(struct qnav_ctrl, qn_state_addr)    == 0x68, "qn_state_addr");
+_Static_assert(offsetof(struct qnav_ctrl, overlay_vanilla)  == 0x70, "overlay_vanilla");
+_Static_assert(offsetof(struct qnav_ctrl, saved_filter_ptr) == 0x78, "saved_filter_ptr");
 _Static_assert(offsetof(struct qnav_ctrl, allow_all_filter) == 0x80, "allow_all_filter");
 _Static_assert(offsetof(struct qnav_ctrl, allowed_bitset)   == 0x100, "allowed_bitset");
 _Static_assert(offsetof(struct qnav_filter_set, is_blacklist) == 0x10, "is_blacklist");
 
-struct qnav_cfg {
-    int32_t range_near_m;
-    int32_t range_max_m;
-    int32_t max_all_nearby;
-    int32_t max_atm_gas;
-    int32_t max_robberies;
-    int32_t max_shops;
-    int32_t max_food;
-    int32_t max_activities;
-    int32_t show_prompts;
-    int32_t toast;
+/* Config rule tokens (used inside /data/hq_quick_nav/config.txt). */
+#define QNAV_MAX_RULES          24
+#define QNAV_MAX_MODEL_OVR      32
+#define QNAV_CONFIG_VER         3
+
+enum qnav_rule_kind {
+    QNAV_RULE_GROUP = 0,
+    QNAV_RULE_CAT,
+    QNAV_RULE_STYLE,
+    QNAV_RULE_TAG
 };
 
-static inline void qnav_cfg_defaults(struct qnav_cfg *c) {
-    if (!c) return;
-    c->range_near_m   = 600;
-    c->range_max_m    = 1500;
-    c->max_all_nearby = 12;
-    c->max_atm_gas    = 8;
-    c->max_robberies  = 12;
-    c->max_shops      = 10;
-    c->max_food       = 10;
-    c->max_activities = 10;
-    c->show_prompts   = 1;
-    c->toast          = 1;
-}
+enum qnav_group_id {
+    QNAV_GRP_NONE = 0,
+    QNAV_GRP_GAS,
+    QNAV_GRP_EV,
+    QNAV_GRP_ATM,
+    QNAV_GRP_GYM,
+    QNAV_GRP_PAY_N_SPRAY,
+    QNAV_GRP_MOD_SHOP,
+    QNAV_GRP_SPECIALTY_MOD,
+    QNAV_GRP_CAR_WASH,
+    QNAV_GRP_TRANSIT,
+    QNAV_GRP_RENTAL,
+    QNAV_GRP_FOOD,
+    QNAV_GRP_STYLE,
+    QNAV_GRP_GUNS,
+    QNAV_GRP_EXPLORATION,
+    QNAV_GRP_ACTIVITIES,
+    QNAV_GRP_PAWN,
+    QNAV_GRP_JEWELRY,
+    QNAV_GRP_SMASH_GRAB,
+    QNAV_GRP_ILLEGAL_OPS,
+    QNAV_GRP_ROB_PURPLE,
+    QNAV_GRP_ROB_PURPLE_VEH,
+    QNAV_GRP_STICKUPS,
+    QNAV_GRP_GOODS_FENCE,
+    QNAV_GRP_VEH_DROPOFF,
+    QNAV_GRP_COUNT
+};
+
+struct qnav_rule {
+    uint8_t  kind;
+    uint32_t val;
+};
+
+struct qnav_rule_list {
+    int              cnt;
+    struct qnav_rule items[QNAV_MAX_RULES];
+};
+
+struct qnav_cfg {
+    int32_t config_version;
+    int32_t default_tab;
+    int32_t tier_counts[3];
+    int32_t auto_nearby_radius_m;
+    int32_t veh_dropoff_window_min;
+    int32_t show_prompts;
+    int32_t toast;
+
+    struct qnav_rule_list quick_inc;
+    struct qnav_rule_list quick_exc;
+
+    struct qnav_rule_list auto_closest_inc;
+    struct qnav_rule_list auto_nearby_inc;
+    struct qnav_rule_list auto_exc;
+
+    struct qnav_rule_list util_inc;
+    struct qnav_rule_list util_exc;
+
+    struct qnav_rule_list expl_inc;
+    struct qnav_rule_list expl_exc;
+
+    struct qnav_rule_list rob_tier_a;
+    struct qnav_rule_list rob_tier_b;
+    struct qnav_rule_list rob_tier_c;
+    struct qnav_rule_list rob_tier_d;
+    struct qnav_rule_list rob_always;
+    struct qnav_rule_list rob_veh_dropoff;
+    struct qnav_rule_list rob_exc;
+
+    uint32_t ev_models[QNAV_MAX_MODEL_OVR];
+    int      ev_model_cnt;
+    uint32_t gas_models[QNAV_MAX_MODEL_OVR];
+    int      gas_model_cnt;
+};
 
 static inline int32_t qnav_clamp_i32(int32_t v, int32_t lo, int32_t hi) {
     if (v < lo) return lo;
     if (v > hi) return hi;
     return v;
+}
+
+static inline const char *qnav_group_name(uint32_t gid) {
+    switch (gid) {
+        case QNAV_GRP_GAS:            return "gas";
+        case QNAV_GRP_EV:             return "ev";
+        case QNAV_GRP_ATM:            return "atm";
+        case QNAV_GRP_GYM:            return "gym";
+        case QNAV_GRP_PAY_N_SPRAY:    return "pay_n_spray";
+        case QNAV_GRP_MOD_SHOP:       return "mod_shop";
+        case QNAV_GRP_SPECIALTY_MOD:  return "specialty_mod";
+        case QNAV_GRP_CAR_WASH:       return "car_wash";
+        case QNAV_GRP_TRANSIT:        return "transit";
+        case QNAV_GRP_RENTAL:         return "rental";
+        case QNAV_GRP_FOOD:           return "food";
+        case QNAV_GRP_STYLE:          return "style";
+        case QNAV_GRP_GUNS:           return "guns";
+        case QNAV_GRP_EXPLORATION:    return "exploration";
+        case QNAV_GRP_ACTIVITIES:     return "activities";
+        case QNAV_GRP_PAWN:           return "pawn";
+        case QNAV_GRP_JEWELRY:        return "jewelry";
+        case QNAV_GRP_SMASH_GRAB:     return "smash_grab";
+        case QNAV_GRP_ILLEGAL_OPS:    return "illegal_ops";
+        case QNAV_GRP_ROB_PURPLE:     return "rob_purple";
+        case QNAV_GRP_ROB_PURPLE_VEH: return "rob_purple_veh";
+        case QNAV_GRP_STICKUPS:       return "stickups";
+        case QNAV_GRP_GOODS_FENCE:    return "goods_fence";
+        case QNAV_GRP_VEH_DROPOFF:    return "veh_dropoff";
+        default:                      return "";
+    }
+}
+
+static inline uint32_t qnav_group_from_name(const char *s) {
+    if (!s || !s[0]) return QNAV_GRP_NONE;
+    for (uint32_t g = 1; g < QNAV_GRP_COUNT; g++) {
+        if (strcmp(s, qnav_group_name(g)) == 0) return g;
+    }
+    return QNAV_GRP_NONE;
+}
+
+static inline void qnav_rule_list_clear(struct qnav_rule_list *rl) {
+    rl->cnt = 0;
+}
+
+static inline void qnav_rule_list_add_group(struct qnav_rule_list *rl, uint32_t gid) {
+    if (gid == QNAV_GRP_NONE || rl->cnt >= QNAV_MAX_RULES) return;
+    rl->items[rl->cnt].kind = QNAV_RULE_GROUP;
+    rl->items[rl->cnt].val  = gid;
+    rl->cnt++;
+}
+
+static inline void qnav_rule_list_parse(struct qnav_rule_list *rl, const char *val) {
+    qnav_rule_list_clear(rl);
+    if (!val) return;
+    const char *p = val;
+    while (*p) {
+        while (*p == ' ' || *p == '\t' || *p == ',' || *p == '\r') p++;
+        if (!*p) break;
+        const char *start = p;
+        while (*p && *p != ',' && *p != '\r' && *p != '\n' && *p != '#') p++;
+        const char *end = p;
+        while (end > start && (end[-1] == ' ' || end[-1] == '\t')) end--;
+        size_t len = (size_t)(end - start);
+        if (len == 0 || len >= 48) {
+            if (*p == '#') break;
+            continue;
+        }
+        char tok[48];
+        memcpy(tok, start, len);
+        tok[len] = 0;
+        if (strcmp(tok, "none") == 0) {
+            if (*p == '#') break;
+            continue;
+        }
+        if (rl->cnt < QNAV_MAX_RULES) {
+            if (strncmp(tok, "cat:", 4) == 0) {
+                uint32_t v = (uint32_t)strtoul(tok + 4, NULL, 0);
+                rl->items[rl->cnt++] = (struct qnav_rule){ QNAV_RULE_CAT, v };
+            } else if (strncmp(tok, "style:", 6) == 0) {
+                uint32_t v = (uint32_t)strtoul(tok + 6, NULL, 0);
+                rl->items[rl->cnt++] = (struct qnav_rule){ QNAV_RULE_STYLE, v };
+            } else if (strncmp(tok, "tag:", 4) == 0) {
+                uint32_t v = (uint32_t)strtoul(tok + 4, NULL, 0);
+                rl->items[rl->cnt++] = (struct qnav_rule){ QNAV_RULE_TAG, v };
+            } else {
+                uint32_t gid = qnav_group_from_name(tok);
+                if (gid != QNAV_GRP_NONE)
+                    rl->items[rl->cnt++] = (struct qnav_rule){ QNAV_RULE_GROUP, gid };
+            }
+        }
+        if (*p == '#') break;
+    }
+}
+
+static inline int qnav_rule_list_format(const struct qnav_rule_list *rl, char *out, size_t cap) {
+    if (!out || !cap) return 0;
+    if (!rl || rl->cnt == 0) return snprintf(out, cap, "none");
+    size_t pos = 0;
+    out[0] = 0;
+    for (int i = 0; i < rl->cnt; i++) {
+        if (pos >= cap - 1) break;
+        const char *sep = (i == 0) ? "" : ",";
+        const struct qnav_rule *r = &rl->items[i];
+        int w = 0;
+        if (r->kind == QNAV_RULE_GROUP)
+            w = snprintf(out + pos, cap - pos, "%s%s", sep, qnav_group_name(r->val));
+        else if (r->kind == QNAV_RULE_CAT)
+            w = snprintf(out + pos, cap - pos, "%scat:0x%08X", sep, (unsigned)r->val);
+        else if (r->kind == QNAV_RULE_STYLE)
+            w = snprintf(out + pos, cap - pos, "%sstyle:0x%08X", sep, (unsigned)r->val);
+        else if (r->kind == QNAV_RULE_TAG)
+            w = snprintf(out + pos, cap - pos, "%stag:0x%08X", sep, (unsigned)r->val);
+        if (w > 0) pos += (size_t)w < (cap - pos) ? (size_t)w : (cap - pos - 1);
+    }
+    return (int)pos;
+}
+
+static inline void qnav_u32_list_parse(uint32_t *arr, int *cnt_out, int max_cnt, const char *val) {
+    *cnt_out = 0;
+    if (!val) return;
+    const char *p = val;
+    while (*p && *cnt_out < max_cnt) {
+        while (*p == ' ' || *p == '\t' || *p == ',' || *p == '\r') p++;
+        if (!*p || *p == '#') break;
+        if (strncmp(p, "none", 4) == 0) {
+            p += 4;
+            continue;
+        }
+        char *endp = NULL;
+        unsigned long v = strtoul(p, &endp, 0);
+        if (endp == p) {
+            while (*p && *p != ',' && *p != '\n' && *p != '#') p++;
+            continue;
+        }
+        if (v != 0) arr[(*cnt_out)++] = (uint32_t)v;
+        p = endp;
+    }
+}
+
+static inline int qnav_u32_list_format(const uint32_t *arr, int cnt, char *out, size_t cap) {
+    if (!out || !cap) return 0;
+    if (cnt <= 0) return snprintf(out, cap, "none");
+    size_t pos = 0;
+    out[0] = 0;
+    for (int i = 0; i < cnt; i++) {
+        if (pos >= cap - 1) break;
+        int w = snprintf(out + pos, cap - pos, "%s0x%08X", i ? "," : "", (unsigned)arr[i]);
+        if (w > 0) pos += (size_t)w < (cap - pos) ? (size_t)w : (cap - pos - 1);
+    }
+    return (int)pos;
+}
+
+static inline void qnav_cfg_defaults(struct qnav_cfg *c) {
+    if (!c) return;
+    memset(c, 0, sizeof *c);
+    c->config_version         = QNAV_CONFIG_VER;
+    c->default_tab            = 1; /* Quick + Vanilla */
+    c->tier_counts[0]         = 6;
+    c->tier_counts[1]         = 10;
+    c->tier_counts[2]         = 15;
+    c->auto_nearby_radius_m   = 300;
+    c->veh_dropoff_window_min = 40;
+    c->show_prompts           = 1;
+    c->toast                  = 1;
+
+    qnav_rule_list_add_group(&c->quick_inc, QNAV_GRP_GAS);
+    qnav_rule_list_add_group(&c->quick_inc, QNAV_GRP_EV);
+    qnav_rule_list_add_group(&c->quick_inc, QNAV_GRP_ATM);
+    qnav_rule_list_add_group(&c->quick_inc, QNAV_GRP_GYM);
+
+    qnav_rule_list_add_group(&c->auto_closest_inc, QNAV_GRP_PAY_N_SPRAY);
+    qnav_rule_list_add_group(&c->auto_closest_inc, QNAV_GRP_MOD_SHOP);
+    qnav_rule_list_add_group(&c->auto_closest_inc, QNAV_GRP_SPECIALTY_MOD);
+    qnav_rule_list_add_group(&c->auto_nearby_inc, QNAV_GRP_CAR_WASH);
+    qnav_rule_list_add_group(&c->auto_nearby_inc, QNAV_GRP_TRANSIT);
+    qnav_rule_list_add_group(&c->auto_nearby_inc, QNAV_GRP_RENTAL);
+
+    qnav_rule_list_add_group(&c->util_inc, QNAV_GRP_FOOD);
+    qnav_rule_list_add_group(&c->util_inc, QNAV_GRP_STYLE);
+    qnav_rule_list_add_group(&c->util_inc, QNAV_GRP_GUNS);
+    qnav_rule_list_add_group(&c->util_exc, QNAV_GRP_GAS);
+    qnav_rule_list_add_group(&c->util_exc, QNAV_GRP_CAR_WASH);
+    qnav_rule_list_add_group(&c->util_exc, QNAV_GRP_RENTAL);
+
+    qnav_rule_list_add_group(&c->expl_inc, QNAV_GRP_EXPLORATION);
+    qnav_rule_list_add_group(&c->expl_inc, QNAV_GRP_ACTIVITIES);
+    qnav_rule_list_add_group(&c->expl_exc, QNAV_GRP_PAWN);
+    qnav_rule_list_add_group(&c->expl_exc, QNAV_GRP_ATM);
+    qnav_rule_list_add_group(&c->expl_exc, QNAV_GRP_EV);
+
+    qnav_rule_list_add_group(&c->rob_tier_a, QNAV_GRP_ROB_PURPLE);
+    qnav_rule_list_add_group(&c->rob_tier_b, QNAV_GRP_ILLEGAL_OPS);
+    qnav_rule_list_add_group(&c->rob_tier_c, QNAV_GRP_SMASH_GRAB);
+    qnav_rule_list_add_group(&c->rob_tier_d, QNAV_GRP_STICKUPS);
+    qnav_rule_list_add_group(&c->rob_always, QNAV_GRP_GOODS_FENCE);
+    qnav_rule_list_add_group(&c->rob_veh_dropoff, QNAV_GRP_VEH_DROPOFF);
 }
 
 static inline void qnav_cfg_parse(struct qnav_cfg *c, const char *text) {
@@ -153,7 +425,7 @@ static inline void qnav_cfg_parse(struct qnav_cfg *c, const char *text) {
     while (*p) {
         const char *nl = strchr(p, '\n');
         size_t len = nl ? (size_t)(nl - p) : strlen(p);
-        char line[128];
+        char line[384];
         if (len >= sizeof line) len = sizeof line - 1;
         memcpy(line, p, len);
         line[len] = 0;
@@ -165,45 +437,163 @@ static inline void qnav_cfg_parse(struct qnav_cfg *c, const char *text) {
             while (*k == ' ' || *k == '\t' || *k == '\r') k++;
             char *ke = k + strlen(k);
             while (ke > k && (ke[-1] == ' ' || ke[-1] == '\t' || ke[-1] == '\r')) *--ke = 0;
+            char *val = eq + 1;
+            while (*val == ' ' || *val == '\t') val++;
 
             if (k[0] && k[0] != '#') {
-                int32_t v = (int32_t)strtol(eq + 1, NULL, 10);
-                if (strcmp(k, "range_near_m") == 0 || strcmp(k, "range_close_m") == 0)
-                    c->range_near_m = qnav_clamp_i32(v, 50, 5000);
-                else if (strcmp(k, "range_max_m") == 0 || strcmp(k, "range_mid_m") == 0)
-                    c->range_max_m = qnav_clamp_i32(v, 100, 10000);
-                else if (strcmp(k, "max_all_nearby") == 0) c->max_all_nearby = qnav_clamp_i32(v, 1, 64);
-                else if (strcmp(k, "max_atm_gas") == 0)    c->max_atm_gas    = qnav_clamp_i32(v, 1, 64);
-                else if (strcmp(k, "max_robberies") == 0)  c->max_robberies  = qnav_clamp_i32(v, 1, 64);
-                else if (strcmp(k, "max_shops") == 0)      c->max_shops      = qnav_clamp_i32(v, 1, 64);
-                else if (strcmp(k, "max_food") == 0)       c->max_food       = qnav_clamp_i32(v, 1, 64);
-                else if (strcmp(k, "max_activities") == 0) c->max_activities = qnav_clamp_i32(v, 1, 64);
-                else if (strcmp(k, "show_prompts") == 0)   c->show_prompts   = v ? 1 : 0;
-                else if (strcmp(k, "toast") == 0)          c->toast          = v ? 1 : 0;
+                if (strcmp(k, "config_version") == 0) {
+                    c->config_version = (int32_t)strtol(val, NULL, 10);
+                } else if (strcmp(k, "default_tab") == 0) {
+                    c->default_tab = qnav_clamp_i32((int32_t)strtol(val, NULL, 10), 0, 5);
+                } else if (strcmp(k, "tier_counts") == 0) {
+                    int t[3] = { c->tier_counts[0], c->tier_counts[1], c->tier_counts[2] };
+                    int idx = 0;
+                    const char *vp = val;
+                    while (*vp && idx < 3) {
+                        while (*vp == ' ' || *vp == '\t' || *vp == ',') vp++;
+                        if (!*vp || *vp == '#') break;
+                        char *ep = NULL;
+                        long n = strtol(vp, &ep, 10);
+                        if (ep == vp) break;
+                        t[idx++] = (int)qnav_clamp_i32((int32_t)n, 1, 64);
+                        vp = ep;
+                    }
+                    if (idx == 1) { t[1] = t[0]; t[2] = t[0]; }
+                    else if (idx == 2) { t[2] = t[1]; }
+                    c->tier_counts[0] = t[0];
+                    c->tier_counts[1] = t[1];
+                    c->tier_counts[2] = t[2];
+                } else if (strcmp(k, "auto_nearby_radius_m") == 0) {
+                    c->auto_nearby_radius_m = qnav_clamp_i32((int32_t)strtol(val, NULL, 10), 25, 5000);
+                } else if (strcmp(k, "veh_dropoff_window_min") == 0) {
+                    c->veh_dropoff_window_min = qnav_clamp_i32((int32_t)strtol(val, NULL, 10), 1, 240);
+                } else if (strcmp(k, "show_prompts") == 0) {
+                    c->show_prompts = strtol(val, NULL, 10) ? 1 : 0;
+                } else if (strcmp(k, "toast") == 0) {
+                    c->toast = strtol(val, NULL, 10) ? 1 : 0;
+                } else if (strcmp(k, "quick_inc") == 0) {
+                    qnav_rule_list_parse(&c->quick_inc, val);
+                } else if (strcmp(k, "quick_exc") == 0) {
+                    qnav_rule_list_parse(&c->quick_exc, val);
+                } else if (strcmp(k, "auto_closest_inc") == 0) {
+                    qnav_rule_list_parse(&c->auto_closest_inc, val);
+                } else if (strcmp(k, "auto_nearby_inc") == 0) {
+                    qnav_rule_list_parse(&c->auto_nearby_inc, val);
+                } else if (strcmp(k, "auto_exc") == 0) {
+                    qnav_rule_list_parse(&c->auto_exc, val);
+                } else if (strcmp(k, "util_inc") == 0) {
+                    qnav_rule_list_parse(&c->util_inc, val);
+                } else if (strcmp(k, "util_exc") == 0) {
+                    qnav_rule_list_parse(&c->util_exc, val);
+                } else if (strcmp(k, "expl_inc") == 0) {
+                    qnav_rule_list_parse(&c->expl_inc, val);
+                } else if (strcmp(k, "expl_exc") == 0) {
+                    qnav_rule_list_parse(&c->expl_exc, val);
+                } else if (strcmp(k, "rob_tier_a") == 0) {
+                    qnav_rule_list_parse(&c->rob_tier_a, val);
+                } else if (strcmp(k, "rob_tier_b") == 0) {
+                    qnav_rule_list_parse(&c->rob_tier_b, val);
+                } else if (strcmp(k, "rob_tier_c") == 0) {
+                    qnav_rule_list_parse(&c->rob_tier_c, val);
+                } else if (strcmp(k, "rob_tier_d") == 0) {
+                    qnav_rule_list_parse(&c->rob_tier_d, val);
+                } else if (strcmp(k, "rob_always") == 0) {
+                    qnav_rule_list_parse(&c->rob_always, val);
+                } else if (strcmp(k, "rob_veh_dropoff") == 0) {
+                    qnav_rule_list_parse(&c->rob_veh_dropoff, val);
+                } else if (strcmp(k, "rob_exc") == 0) {
+                    qnav_rule_list_parse(&c->rob_exc, val);
+                } else if (strcmp(k, "ev_models") == 0) {
+                    qnav_u32_list_parse(c->ev_models, &c->ev_model_cnt, QNAV_MAX_MODEL_OVR, val);
+                } else if (strcmp(k, "gas_models") == 0) {
+                    qnav_u32_list_parse(c->gas_models, &c->gas_model_cnt, QNAV_MAX_MODEL_OVR, val);
+                }
             }
         }
         p = nl ? (nl + 1) : (p + len);
     }
-    if (c->range_max_m < c->range_near_m)
-        c->range_max_m = c->range_near_m;
 }
 
 static inline int qnav_cfg_format(char *out, size_t cap, const struct qnav_cfg *c) {
     if (!out || !cap || !c) return 0;
+    char q_inc[256], q_exc[256], a_cl[256], a_nb[256], a_exc[256];
+    char u_inc[256], u_exc[256], e_inc[256], e_exc[256];
+    char r_a[256], r_b[256], r_c[256], r_d[256], r_al[256], r_vd[256], r_exc[256];
+    char ev_m[256], gas_m[256];
+
+    qnav_rule_list_format(&c->quick_inc,        q_inc, sizeof q_inc);
+    qnav_rule_list_format(&c->quick_exc,        q_exc, sizeof q_exc);
+    qnav_rule_list_format(&c->auto_closest_inc, a_cl,  sizeof a_cl);
+    qnav_rule_list_format(&c->auto_nearby_inc,  a_nb,  sizeof a_nb);
+    qnav_rule_list_format(&c->auto_exc,         a_exc, sizeof a_exc);
+    qnav_rule_list_format(&c->util_inc,         u_inc, sizeof u_inc);
+    qnav_rule_list_format(&c->util_exc,         u_exc, sizeof u_exc);
+    qnav_rule_list_format(&c->expl_inc,         e_inc, sizeof e_inc);
+    qnav_rule_list_format(&c->expl_exc,         e_exc, sizeof e_exc);
+    qnav_rule_list_format(&c->rob_tier_a,       r_a,   sizeof r_a);
+    qnav_rule_list_format(&c->rob_tier_b,       r_b,   sizeof r_b);
+    qnav_rule_list_format(&c->rob_tier_c,       r_c,   sizeof r_c);
+    qnav_rule_list_format(&c->rob_tier_d,       r_d,   sizeof r_d);
+    qnav_rule_list_format(&c->rob_always,       r_al,  sizeof r_al);
+    qnav_rule_list_format(&c->rob_veh_dropoff,  r_vd,  sizeof r_vd);
+    qnav_rule_list_format(&c->rob_exc,          r_exc, sizeof r_exc);
+    qnav_u32_list_format(c->ev_models,  c->ev_model_cnt,  ev_m,  sizeof ev_m);
+    qnav_u32_list_format(c->gas_models, c->gas_model_cnt, gas_m, sizeof gas_m);
+
     return snprintf(out, cap,
-        "# HQ Quick Nav configuration (auto-reloads on save)\n"
-        "range_near_m=%d\n"
-        "range_max_m=%d\n"
-        "max_all_nearby=%d\n"
-        "max_atm_gas=%d\n"
-        "max_robberies=%d\n"
-        "max_shops=%d\n"
-        "max_food=%d\n"
-        "max_activities=%d\n"
+        "# HQ Quick Nav v0.3.0 configuration (auto-reloads on save)\n"
+        "# Rule tokens: gas,ev,atm,gym,pay_n_spray,mod_shop,specialty_mod,car_wash,\n"
+        "#   transit,rental,food,style,guns,exploration,activities,pawn,jewelry,\n"
+        "#   smash_grab,illegal_ops,rob_purple,rob_purple_veh,stickups,goods_fence,\n"
+        "#   veh_dropoff  OR raw hex: cat:0xXXXXXXXX, style:0xXXXXXXXX, tag:0xXXXXXXXX\n"
+        "config_version=%d\n"
+        "default_tab=%d\n"
+        "tier_counts=%d,%d,%d\n"
+        "auto_nearby_radius_m=%d\n"
+        "veh_dropoff_window_min=%d\n"
         "show_prompts=%d\n"
-        "toast=%d\n",
-        (int)c->range_near_m, (int)c->range_max_m,
-        (int)c->max_all_nearby, (int)c->max_atm_gas, (int)c->max_robberies,
-        (int)c->max_shops, (int)c->max_food, (int)c->max_activities,
-        (int)c->show_prompts, (int)c->toast);
+        "toast=%d\n"
+        "\n"
+        "# Tab 1: Quick + Vanilla (overlay on top of vanilla Quick Nav)\n"
+        "quick_inc=%s\n"
+        "quick_exc=%s\n"
+        "\n"
+        "# Tab 2: Auto & Transit (1 closest each + nearby within auto_nearby_radius_m)\n"
+        "auto_closest_inc=%s\n"
+        "auto_nearby_inc=%s\n"
+        "auto_exc=%s\n"
+        "\n"
+        "# Tab 3: Utilities (Top N closest)\n"
+        "util_inc=%s\n"
+        "util_exc=%s\n"
+        "\n"
+        "# Tab 4: Exploration & Activities (Top N closest)\n"
+        "expl_inc=%s\n"
+        "expl_exc=%s\n"
+        "\n"
+        "# Tab 5: Robberies (Tier A/B/C >=1 each, fill A+B+C, Tier D fallback, always fences)\n"
+        "rob_tier_a=%s\n"
+        "rob_tier_b=%s\n"
+        "rob_tier_c=%s\n"
+        "rob_tier_d=%s\n"
+        "rob_always=%s\n"
+        "rob_veh_dropoff=%s\n"
+        "rob_exc=%s\n"
+        "\n"
+        "# Optional vehicle model hash overrides (comma-separated 0xXXXXXXXX)\n"
+        "ev_models=%s\n"
+        "gas_models=%s\n",
+        (int)c->config_version,
+        (int)c->default_tab,
+        (int)c->tier_counts[0], (int)c->tier_counts[1], (int)c->tier_counts[2],
+        (int)c->auto_nearby_radius_m,
+        (int)c->veh_dropoff_window_min,
+        (int)c->show_prompts,
+        (int)c->toast,
+        q_inc, q_exc,
+        a_cl, a_nb, a_exc,
+        u_inc, u_exc,
+        e_inc, e_exc,
+        r_a, r_b, r_c, r_d, r_al, r_vd, r_exc,
+        ev_m, gas_m);
 }

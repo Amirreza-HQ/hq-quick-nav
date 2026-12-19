@@ -49,7 +49,8 @@ struct mock_ctx {
 
 static struct mock_blip g_blips[6];
 static struct mock_p68  g_p68[5];
-static struct qnav_filter_set g_orig_filter = { 32, 19, 0x12345678ULL, 0, {0} };
+static uint32_t g_filter_cats[1] = { 0xFC265F46u }; /* Mission cat */
+static struct qnav_filter_set g_orig_filter = { 1, 1, 0ULL, 0, {0} };
 static int32_t g_mock_qn_state = 0;
 
 static uint8_t  g_seen_b64[6];
@@ -79,6 +80,8 @@ static void mock_orig_foreach(void *mgr, void *ctx, cb_fn cb, uint32_t layer) {
 }
 
 int main(void) {
+    g_orig_filter.ptr = (uint64_t)(uintptr_t)g_filter_cats;
+
     size_t map_sz = 65536;
     uint8_t *mem = mmap(NULL, map_sz, PROT_READ | PROT_WRITE | PROT_EXEC,
                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -128,8 +131,8 @@ int main(void) {
     memset(g_blips, 0, sizeof g_blips);
     memset(g_p68, 0, sizeof g_p68);
     g_p68[0].f5c = 0.0f; g_p68[0].b64 = 16; /* hidden ATM idx=993 */
-    g_p68[1].f5c = 1.0f; g_p68[1].b64 = 0;  /* visible Mission idx=15 */
-    g_p68[2].f5c = 0.2f; g_p68[2].b64 = 16; /* OOB idx=3500 */
+    g_p68[1].f5c = 0.7f; g_p68[1].b64 = 0;  /* visible Mission idx=15 (in vanilla whitelist) */
+    g_p68[2].f5c = 0.2f; g_p68[2].b64 = 16; /* OOB idx=3500 (not in whitelist) */
     g_p68[3].f5c = 1.0f; g_p68[3].b64 = 0;  /* Marked Destination idx=29 */
     g_p68[4].f5c = 1.0f; g_p68[4].b64 = 0;  /* Waypoint idx=40 */
 
@@ -144,9 +147,10 @@ int main(void) {
     foreach_fn qh = (foreach_fn)(uintptr_t)qn_cave;
     struct mock_ctx ctx = { {0}, &g_orig_filter };
 
-    /* 3) Even with filter_active == 1, state == 0 MUST pass straight through untouched! */
+    /* 3) state == 0 passes straight through untouched */
     ctrl->allowed_bitset[993u >> 3] |= (uint8_t)(1u << (993u & 7u));
     ctrl->edge_arrows = 1;
+    ctrl->overlay_vanilla = 0;
     ctrl->filter_active = 1;
     g_mock_qn_state = 0;
     g_cb_calls = 0;
@@ -156,24 +160,52 @@ int main(void) {
     assert(g_seen_b64[0] == 16 && g_seen_b64[1] == 0);
     assert(ctrl->shown_calls == 0 && ctrl->hidden_calls == 0);
 
-    /* 4) Now state == 4 (Quick Nav held): ATM shown with -100, Mission hidden, Marked & Waypoint preserved! */
+    /* 4) Exclusive mode (overlay_vanilla == 0): ATM shown (-100), Mission hidden, Marked & Waypoint preserved */
     g_mock_qn_state = 4;
     g_cb_calls = 0;
     qh(NULL, &ctx, mock_orig_cb, QNAV_LAYER_QUICKNAV);
     assert(g_cb_calls == 6);
     assert(g_seen_filter == &ctrl->allow_all_filter);
     assert(ctx.filter_ptr == &g_orig_filter);
+    assert(ctrl->saved_filter_ptr == 0);
     assert(g_seen_b64[0] == 0 && g_seen_f5c[0] == 1.0f && g_seen_i94[0] == -100);
     assert(g_seen_b64[1] == 16);
     assert(g_seen_b64[2] == 255);
     assert(g_seen_b64[3] == 16);
-    assert(g_seen_b64[4] == 0 && g_seen_i94[4] == -100); /* Marked Destination preserved */
-    assert(g_seen_b64[5] == 0 && g_seen_i94[5] == -100); /* Waypoint preserved */
+    assert(g_seen_b64[4] == 0 && g_seen_i94[4] == -100);
+    assert(g_seen_b64[5] == 0 && g_seen_i94[5] == -100);
     assert(ctrl->shown_calls == 1 && ctrl->hidden_calls == 2);
+
+    /* 5) Overlay mode with WHITELIST (is_blacklist == 0, contains Mission 0xFC265F46):
+     *    ATM forced visible (b64=0, f5c=1.0), Mission passes UNTOUCHED (b64=0, f5c=0.7), OOB food hidden (b64=16)! */
+    ctrl->overlay_vanilla = 1;
+    ctrl->shown_calls = 0;
+    ctrl->hidden_calls = 0;
+    g_orig_filter.is_blacklist = 0;
+    qh(NULL, &ctx, mock_orig_cb, QNAV_LAYER_QUICKNAV);
+    assert(ctx.filter_ptr == &g_orig_filter);
+    assert(ctrl->saved_filter_ptr == 0);
+    assert(g_seen_b64[0] == 0 && g_seen_f5c[0] == 1.0f && g_seen_i94[0] == -100);
+    assert(g_seen_b64[1] == 0 && g_seen_f5c[1] == 0.7f && g_seen_i94[1] == -100); /* untouched! */
+    assert(g_seen_b64[3] == 16); /* not in bitset, not in whitelist -> hidden */
+    assert(ctrl->shown_calls == 1 && ctrl->hidden_calls == 1);
+
+    /* 6) Overlay mode with BLACKLIST (is_blacklist == 1, blocks Mission 0xFC265F46):
+     *    ATM forced visible, Mission hidden, OOB food passes UNTOUCHED (b64=16, f5c=0.2)! */
+    ctrl->shown_calls = 0;
+    ctrl->hidden_calls = 0;
+    g_orig_filter.is_blacklist = 1;
+    qh(NULL, &ctx, mock_orig_cb, QNAV_LAYER_QUICKNAV);
+    assert(ctx.filter_ptr == &g_orig_filter);
+    assert(ctrl->saved_filter_ptr == 0);
+    assert(g_seen_b64[0] == 0 && g_seen_f5c[0] == 1.0f);
+    assert(g_seen_b64[1] == 16); /* blacklisted -> hidden */
+    assert(g_seen_b64[3] == 16 && g_seen_f5c[3] == 0.2f); /* untouched vanilla pass! */
+    assert(ctrl->shown_calls == 1 && ctrl->hidden_calls == 1);
 
     /* Originals 100% restored */
     assert(g_p68[0].b64 == 16 && g_p68[0].f5c == 0.0f && g_blips[0].i94 == -25);
-    assert(g_p68[1].b64 == 0  && g_p68[1].f5c == 1.0f && g_blips[1].i94 == -100);
+    assert(g_p68[1].b64 == 0  && g_p68[1].f5c == 0.7f && g_blips[1].i94 == -100);
 
     /* edge_arrows == 0 -> ATM uses -25 */
     ctrl->edge_arrows = 0;

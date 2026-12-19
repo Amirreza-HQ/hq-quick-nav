@@ -19,7 +19,7 @@
 #define QNAV_CTRL_MAGIC         0x56414E51u /* "QNAV" */
 #define QNAV_CTRL_ABI_VER       3u
 #define QNAV_HUD_MAGIC          0x44554851u /* "QHUD" */
-#define QNAV_HUD_ABI_VER        1u
+#define QNAV_HUD_ABI_VER        2u
 
 #define QNAV_HUD_PANEL_COUNT    2u
 #define QNAV_HUD_BAR_W          1024u
@@ -34,9 +34,10 @@
 #define QNAV_TM_VT_RVA          0xA3E59A8ULL
 #define QNAV_TEX_VT_RVA         0xA3E5C50ULL
 
-#define QNAV_ENDSCENE_CALL_ADDR 0x00913576ULL
-#define QNAV_ENDSCENE_CALL_RVA  (QNAV_ENDSCENE_CALL_ADDR - QNAV_GAME_BASE)
-#define QNAV_FN_ENDSCENE_INNER  0x00911EA0ULL
+#define QNAV_FLUSH_CALL_ADDR    0x00913490ULL
+#define QNAV_FLUSH_CALL_RVA     (QNAV_FLUSH_CALL_ADDR - QNAV_GAME_BASE)
+#define QNAV_FN_HAL_FLUSH       0x009126D0ULL
+#define QNAV_GRC_FMT_LINEAR_RGBA8 0x02010001u
 #define QNAV_FN_RAWIMAGE_CREATE 0x092E1900ULL
 #define QNAV_FN_TM_CREATE_TEX   0x092F1290ULL
 #define QNAV_FN_APPLY_BLEND     0x090F7DA0ULL
@@ -197,7 +198,7 @@ struct qnav_hud_blk {
     /* Callable engine pointers (mockable in host hooks_test.c) */
     uint64_t fn_rawimage_create; /* +0x50 */
     uint64_t fn_tm_create_tex;   /* +0x58 */
-    uint64_t fn_endscene_inner;  /* +0x60 */
+    uint64_t fn_hal_flush;       /* +0x60 */
     uint64_t fn_apply_blend;     /* +0x68 */
     uint64_t fn_apply_raster;    /* +0x70 */
     uint64_t fn_set_shader;      /* +0x78 */
@@ -246,7 +247,7 @@ _Static_assert(offsetof(struct qnav_hud_blk, render_cave_rva)    == 0x40, "hud.r
 _Static_assert(offsetof(struct qnav_hud_blk, target_hal)         == 0x48, "hud.target_hal");
 _Static_assert(offsetof(struct qnav_hud_blk, fn_rawimage_create) == 0x50, "hud.fn_rawimage_create");
 _Static_assert(offsetof(struct qnav_hud_blk, fn_tm_create_tex)   == 0x58, "hud.fn_tm_create_tex");
-_Static_assert(offsetof(struct qnav_hud_blk, fn_endscene_inner)  == 0x60, "hud.fn_endscene_inner");
+_Static_assert(offsetof(struct qnav_hud_blk, fn_hal_flush)       == 0x60, "hud.fn_hal_flush");
 _Static_assert(offsetof(struct qnav_hud_blk, fn_apply_blend)     == 0x68, "hud.fn_apply_blend");
 _Static_assert(offsetof(struct qnav_hud_blk, fn_apply_raster)    == 0x70, "hud.fn_apply_raster");
 _Static_assert(offsetof(struct qnav_hud_blk, fn_set_shader)      == 0x78, "hud.fn_set_shader");

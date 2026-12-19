@@ -87,7 +87,8 @@ static uint8_t g_mock_raw_img[64];
 static uint8_t g_mock_tex_obj[32];
 static int g_raw_img_calls = 0;
 static int g_tm_tex_calls = 0;
-static int g_endscene_calls = 0;
+static int g_hal_flush_calls = 0;
+static int g_hal_flush_before_draw = 0;
 static int g_blend_calls = 0;
 static int g_raster_calls = 0;
 static int g_shader_calls = 0;
@@ -122,7 +123,12 @@ static int mock_pthread_create(uint64_t *tid, void *attr, void *(*fn)(void *), v
     return 0;
 }
 
-static void mock_endscene_inner(void *hal) { (void)hal; g_endscene_calls++; }
+static void mock_hal_flush(void *hal) {
+    (void)hal;
+    g_hal_flush_calls++;
+    if (g_draw_calls == 0 && g_blend_calls == 0)
+        g_hal_flush_before_draw++;
+}
 static void mock_apply_blend(void *hal, int mode, int premul) { (void)hal; assert(mode == 1 && premul == 1); g_blend_calls++; }
 static void mock_apply_raster(void *hal, int mode) { (void)hal; assert(mode == 0); g_raster_calls++; }
 static uint8_t mock_set_shader(void *si, int id, void *sm) { (void)si; (void)sm; assert(id == 0x0A); g_shader_calls++; return 1; }
@@ -153,7 +159,7 @@ static void test_hud_and_render_hook(uint8_t *mem) {
     hud->fn_rawimage_create = (uint64_t)(uintptr_t)mock_rawimage_create;
     hud->fn_tm_create_tex   = (uint64_t)(uintptr_t)mock_tm_create_tex;
     hud->tex_pthread_create = (uint64_t)(uintptr_t)mock_pthread_create;
-    hud->fn_endscene_inner  = (uint64_t)(uintptr_t)mock_endscene_inner;
+    hud->fn_hal_flush       = (uint64_t)(uintptr_t)mock_hal_flush;
     hud->fn_apply_blend     = (uint64_t)(uintptr_t)mock_apply_blend;
     hud->fn_apply_raster    = (uint64_t)(uintptr_t)mock_apply_raster;
     hud->fn_set_shader      = (uint64_t)(uintptr_t)mock_set_shader;
@@ -196,22 +202,47 @@ static void test_hud_and_render_hook(uint8_t *mem) {
     memcpy(fake_hal + 0x9BA0, &fake_ctx, 8);
     uint64_t sm = 0xCAFEBABEULL;
     memcpy(fake_hal + 0x9B70, &sm, 8);
+    uint32_t hal_state = 6u; /* HS_InScene | HS_InDisplay */
+    uint64_t dummy_vb = 0x12345678ULL;
+    memcpy(fake_hal + 0x5C, &hal_state, 4);
+    memcpy(fake_hal + 0x9DC8, &dummy_vb, 8);
 
     hud->target_hal = (uint64_t)(uintptr_t)fake_hal;
     hud->ui_enabled = 1;
     hud->panels[0].tex_ui = (uint64_t)(uintptr_t)g_mock_tex_obj;
+    hud->panels[0].grc = 0x87654321ULL;
     hud->panels[0].visible = 1;
     hud->panels[0].cxform_mul[0] = 0.75f;
     hud->panels[1].tex_ui = (uint64_t)(uintptr_t)g_mock_tex_obj;
+    hud->panels[1].grc = 0x87654321ULL;
     hud->panels[1].visible = 1;
     hud->panels[1].cxform_mul[0] = 0.75f;
 
     typedef void (*render_fn)(void *);
     render_fn rh_fn = (render_fn)(uintptr_t)ren_cave;
 
-    /* First render pass draws both panels and tail-calls fn_endscene_inner */
+    /* Guard 1: HAL+0x5C == 1 (not in scene/display) -> fn_hal_flush runs, NO draw, render_calls == 0 */
+    hal_state = 1u;
+    memcpy(fake_hal + 0x5C, &hal_state, 4);
     rh_fn(fake_hal);
-    assert(g_endscene_calls == 1);
+    assert(g_hal_flush_calls == 1 && g_hal_flush_before_draw == 1);
+    assert(hud->quads_drawn == 0 && hud->render_calls == 0 && g_draw_calls == 0);
+
+    /* Guard 2: HAL+0x9DC8 == 0 (null quadVB) -> fn_hal_flush runs, NO draw */
+    hal_state = 6u;
+    memcpy(fake_hal + 0x5C, &hal_state, 4);
+    dummy_vb = 0ULL;
+    memcpy(fake_hal + 0x9DC8, &dummy_vb, 8);
+    rh_fn(fake_hal);
+    assert(g_hal_flush_calls == 2 && hud->quads_drawn == 0 && hud->render_calls == 0 && g_draw_calls == 0);
+
+    /* Restore quadVB: first valid render pass calls fn_hal_flush FIRST, then draws both panels */
+    dummy_vb = 0x12345678ULL;
+    memcpy(fake_hal + 0x9DC8, &dummy_vb, 8);
+    g_hal_flush_calls = 0;
+    g_hal_flush_before_draw = 0;
+    rh_fn(fake_hal);
+    assert(g_hal_flush_calls == 1 && g_hal_flush_before_draw == 1);
     assert(g_draw_calls == 2 && g_blend_calls == 2 && g_raster_calls == 2);
     assert(g_shader_calls == 2 && g_uniform_calls == 4 && g_mvp_calls == 2 && g_vb_calls == 2 && g_flush_calls == 2);
     assert(hud->quads_drawn == 2 && hud->last_rt_w == 1920 && hud->last_rt_h == 1080);
@@ -220,13 +251,13 @@ static void test_hud_and_render_hook(uint8_t *mem) {
 
     /* Second call on SAME game_frame_id MUST NOT double-draw */
     rh_fn(fake_hal);
-    assert(g_endscene_calls == 2);
+    assert(g_hal_flush_calls == 2);
     assert(g_draw_calls == 2);
 
     /* Advance game_frame_id -> draws again! */
     hud->game_frame_id++;
     rh_fn(fake_hal);
-    assert(g_endscene_calls == 3);
+    assert(g_hal_flush_calls == 3);
     assert(g_draw_calls == 4);
 
     /* Small render target (<1280x720) -> skipped cleanly */
@@ -235,7 +266,7 @@ static void test_hud_and_render_hook(uint8_t *mem) {
     memcpy(fake_tex + 0x3A, &rh, 2);
     hud->game_frame_id++;
     rh_fn(fake_hal);
-    assert(g_endscene_calls == 4 && g_draw_calls == 4);
+    assert(g_hal_flush_calls == 4 && g_draw_calls == 4);
 
     free(fake_hal);
     free(fake_ctx);

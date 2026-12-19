@@ -1,8 +1,11 @@
-/* x86-64 System V hook at HAL::EndDisplay call site 0x00913576 (call 0x00911EA0):
+/* x86-64 System V hook at HAL::EndDisplay call site 0x00913490 (call 0x009126D0):
  *   qnav_render_hook(rdi=HAL*)
  *
- * Draws up to 2 premultiplied RGBA8 textured screen-space quads through GTA VI's
- * own Scaleform HAL GPU pipeline, then tail-calls fn_endscene_inner(HAL*).
+ * Calls fn_hal_flush(HAL*) FIRST so all pending Scaleform work is flushed cleanly
+ * while the scene/display state and render target stack are still intact.
+ * Then, only when HS_InScene|HS_InDisplay and quadVB are valid, draws up to 2
+ * premultiplied RGBA8 textured screen-space quads through GTA VI's Scaleform
+ * HAL pipeline.
  *
  * Must be assembled with -fno-pic -fno-pie so g_qnav_hud_sym generates
  * R_X86_64_PC32 relocations patched at load time by cave_find.h.
@@ -25,23 +28,43 @@ qnav_render_hook:
     pushq %r8
     pushq %r9
     andq  $-32, %rsp                /* 32-byte aligned for AVX ymm saves */
-    subq  $224, %rsp                /* [0..31] outgoing stack args, [32..223] ymm0..ymm5 */
+    subq  $288, %rsp                /* [0..31] outgoing stack args, [32..287] ymm0..ymm7 */
     vmovdqa %ymm0,  32(%rsp)
     vmovdqa %ymm1,  64(%rsp)
     vmovdqa %ymm2,  96(%rsp)
     vmovdqa %ymm3, 128(%rsp)
     vmovdqa %ymm4, 160(%rsp)
     vmovdqa %ymm5, 192(%rsp)
+    vmovdqa %ymm6, 224(%rsp)
+    vmovdqa %ymm7, 256(%rsp)
 
     leaq  g_qnav_hud_sym(%rip), %r12
     movq  %rdi, %rbx                /* %rbx = HAL* */
 
+    /* ALWAYS flush pending Scaleform draws FIRST (before RT stack teardown). */
+    movq  0x60(%r12), %rax          /* fn_hal_flush(HAL*) */
+    testq %rax, %rax
+    jz    .Ldone
+    movq  %rbx, %rdi
+    callq *%rax
+
+    /* 1) HUD block magic & enabled */
     cmpl  $0x44554851, 0x00(%r12)   /* hud->magic == "QHUD"? */
     jne   .Ldone
     cmpl  $0, 0x08(%r12)            /* hud->ui_enabled != 0? */
     je    .Ldone
 
-    /* Resolve active render target dimensions: [[HAL+0x9BA0]+0x124D0]+0x08 -> +0x38/+0x3A */
+    /* 2) HAL state must have HS_InScene | HS_InDisplay (bits 0x06) */
+    movl  0x5C(%rbx), %eax
+    andl  $6, %eax
+    cmpl  $6, %eax
+    jne   .Ldone
+
+    /* 3) HAL->quadVB must be non-null */
+    cmpq  $0, 0x9DC8(%rbx)
+    je    .Ldone
+
+    /* 4) Resolve active render target dimensions: [[HAL+0x9BA0]+0x124D0]+0x08 -> +0x38/+0x3A */
     movq  0x9BA0(%rbx), %rax        /* grc_ctx */
     testq %rax, %rax
     jz    .Ldone
@@ -106,6 +129,8 @@ qnav_render_hook:
     cmpl  $0, 0x88(%r14)            /* panel->visible != 0? */
     je    .Lnext_panel
     cmpq  $0, 0x60(%r14)            /* panel->tex_ui != 0? */
+    je    .Lnext_panel
+    cmpq  $0, 0x68(%r14)            /* panel->grc != 0? */
     je    .Lnext_panel
 
     /* 1) Normal premultiplied alpha blend + Solid raster mode */
@@ -187,6 +212,8 @@ qnav_render_hook:
     vmovdqa 128(%rsp), %ymm3
     vmovdqa 160(%rsp), %ymm4
     vmovdqa 192(%rsp), %ymm5
+    vmovdqa 224(%rsp), %ymm6
+    vmovdqa 256(%rsp), %ymm7
     leaq  -88(%rbp), %rsp           /* 11 saved GPRs = 88 bytes */
     popq  %r9
     popq  %r8
@@ -200,5 +227,4 @@ qnav_render_hook:
     popq  %r12
     popq  %rbx
     popq  %rbp
-    leaq  g_qnav_hud_sym(%rip), %rax
-    jmpq  *0x60(%rax)               /* tail-call fn_endscene_inner(HAL*) */
+    retq

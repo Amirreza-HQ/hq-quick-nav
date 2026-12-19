@@ -66,6 +66,7 @@ struct live_status {
     uint32_t rt_w;
     uint32_t rt_h;
     uint32_t passes_pf;
+    uint32_t grc_fmt;
     char     note[128];
 };
 
@@ -76,7 +77,7 @@ static void update_status(int pid, int qn_state, int preset, int tier_idx, int e
                           int selected_cnt, uint32_t veh_hash, const struct qnav_eval_ctx *ctx,
                           uint64_t pad_calls, uint64_t foreach_calls,
                           uint32_t shown, uint32_t hidden,
-                          int hud_ready, const struct qnav_hud_blk *hud,
+                          int hud_ready, const struct qnav_hud_blk *hud, uint32_t grc_fmt,
                           const char *note) {
     pthread_mutex_lock(&g_stat_mx);
     g_stat.pid            = pid;
@@ -101,6 +102,7 @@ static void update_status(int pid, int qn_state, int preset, int tier_idx, int e
     g_stat.rt_w           = hud ? hud->last_rt_w : 0u;
     g_stat.rt_h           = hud ? hud->last_rt_h : 0u;
     g_stat.passes_pf      = hud ? hud->passes_per_frame : 0u;
+    g_stat.grc_fmt        = grc_fmt;
     if (note)
         snprintf(g_stat.note, sizeof g_stat.note, "%s", note);
     pthread_mutex_unlock(&g_stat_mx);
@@ -198,7 +200,7 @@ static void *http_thread(void *arg) {
             "version=%s pid=%d qn_state=%d preset=%d (%s) tier=%d edge=%d selected=%d "
             "veh_hash=0x%x veh_class=%s ev=%d dropoff=%d "
             "mvfg_ldr=%d mvfg_auto=%d pad_calls=%llu foreach_calls=%llu shown=%u hidden=%u "
-            "hud_ready=%d render_calls=%u quads=%u rt=%ux%u passes=%u note=%s\n---\n",
+            "hud_ready=%d grc_fmt=0x%x render_calls=%u quads=%u rt=%ux%u passes=%u note=%s\n---\n",
             QNAV_VERSION, st.pid, st.qn_state, st.preset, pname, st.tier_idx, st.edge_arrows,
             st.selected_cnt,
             (unsigned)st.veh_hash, qnav_veh_class_name(st.veh_class),
@@ -206,7 +208,7 @@ static void *http_thread(void *arg) {
             st.mvfg_loader, st.mvfg_auto,
             (unsigned long long)st.pad_calls, (unsigned long long)st.foreach_calls,
             (unsigned)st.shown_calls, (unsigned)st.hidden_calls,
-            st.hud_ready, (unsigned)st.render_calls, (unsigned)st.quads_drawn,
+            st.hud_ready, (unsigned)st.grc_fmt, (unsigned)st.render_calls, (unsigned)st.quads_drawn,
             (unsigned)st.rt_w, (unsigned)st.rt_h, (unsigned)st.passes_pf, note);
         if (off < 0) off = 0;
 
@@ -277,12 +279,13 @@ static int wr(uint64_t addr, const void *in, size_t len) {
 }
 
 static int wr_gpu(uint64_t addr, const void *in, size_t len) {
-    if (g_pid <= 0) return 0;
-    if (kx_proc_copyin(g_pid, in, (intptr_t)addr, len) == 0) return 1;
+    if (g_pid <= 0 || !in || len == 0) return 0;
     const uint8_t *p = (const uint8_t *)in;
     for (size_t off = 0; off < len; off += 16384u) {
         size_t chunk = (len - off < 16384u) ? (len - off) : 16384u;
-        if (!wr(addr + off, p + off, chunk)) return 0;
+        if (kx_proc_copyin(g_pid, p + off, (intptr_t)(addr + off), chunk) != 0 &&
+            !wr(addr + off, p + off, chunk))
+            return 0;
     }
     return 1;
 }
@@ -526,6 +529,7 @@ struct qnav_hud_mgr {
     uint64_t px_mem[QNAV_HUD_PANEL_COUNT];
     uint32_t w[QNAV_HUD_PANEL_COUNT];
     uint32_t h[QNAV_HUD_PANEL_COUNT];
+    uint32_t grc_fmt;
 
     /* Animation state */
     float open_t;       /* 0.0 (hidden) .. 1.0 (fully visible) */
@@ -545,17 +549,36 @@ struct qnav_hud_mgr {
     int last_prompts_on;
 };
 
-static int hud_check_tex(uint64_t img, uint64_t tex, uint32_t exp_w, uint32_t exp_h,
-                         uint64_t *grc_out, uint64_t *px_mem_out) {
-    uint64_t link = 0, vt = 0, p60 = 0, g = 0, mem = 0;
+static int hud_check_tex(int idx, uint64_t img, uint64_t tex, uint32_t exp_w, uint32_t exp_h,
+                         uint64_t *grc_out, uint64_t *px_mem_out, uint32_t *fmt_out) {
+    uint64_t link = 0, vt = 0, p60 = 0, g = 0, m_tex = 0, mem = 0;
     uint16_t wh[2] = { 0, 0 };
+    uint32_t f3c = 0, f40 = 0, f44 = 0;
+    uint8_t probe[64];
     if (!img || !tex) return 0;
     if (!rd(img + 0x10ULL, &link, 8) || link != tex) return 0;
     if (!rd(tex, &vt, 8) || vt != QNAV_GAME_BASE + QNAV_TEX_VT_RVA) return 0;
     if (!rd(tex + 0x60ULL, &p60, 8) || !p60 || !rd(p60, &g, 8)) return 0;
     if (g < 0x100000000ULL || (g & 7ULL)) return 0;
+    if (!rd(g + 0x28ULL, &m_tex, 8) || m_tex < 0x100000ULL) return 0;
     if (!rd(g + 0x38ULL, wh, 4) || wh[0] != exp_w || wh[1] != exp_h) return 0;
+    if (!rd(g + 0x3CULL, &f3c, 4) || !rd(g + 0x40ULL, &f40, 4) || !rd(g + 0x44ULL, &f44, 4)) return 0;
     if (!rd(g + 0x18ULL, &mem, 8) || mem < 0x100000000ULL || (mem & 0xFFULL)) return 0;
+    if (!rd(mem, probe, sizeof probe) ||
+        !rd(mem + (uint64_t)exp_w * (uint64_t)exp_h * 4ULL - sizeof probe, probe, sizeof probe)) {
+        L("hud: panel %d px_mem=0x%llx head/tail unreadable", idx, (unsigned long long)mem);
+        return 0;
+    }
+    if (fmt_out) *fmt_out = f3c;
+    L("hud: panel %d grc=0x%llx +28=0x%llx +3c=0x%x +40=0x%x +44=0x%x px=0x%llx %ux%u",
+      idx, (unsigned long long)g, (unsigned long long)m_tex,
+      (unsigned)f3c, (unsigned)f40, (unsigned)f44,
+      (unsigned long long)mem, (unsigned)wh[0], (unsigned)wh[1]);
+    if (f3c != QNAV_GRC_FMT_LINEAR_RGBA8) {
+        L("hud: panel %d grc+0x3c=0x%x != 0x%x (non-linear); refusing unsafe GPU write",
+          idx, (unsigned)f3c, (unsigned)QNAV_GRC_FMT_LINEAR_RGBA8);
+        return 0;
+    }
     if (grc_out) *grc_out = g;
     if (px_mem_out) *px_mem_out = mem;
     return 1;
@@ -563,8 +586,8 @@ static int hud_check_tex(uint64_t img, uint64_t tex, uint32_t exp_w, uint32_t ex
 
 static int install_render_hook(uint64_t *cave_rva_out) {
     const uint64_t hud_addr  = QNAV_GAME_BASE + QNAV_HUD_RVA;
-    const uint64_t call_addr = QNAV_ENDSCENE_CALL_ADDR;
-    const unsigned char vanilla_call[5] = { 0xE8u, 0x25u, 0xE9u, 0xFFu, 0xFFu };
+    const uint64_t call_addr = QNAV_FLUSH_CALL_ADDR;
+    const unsigned char vanilla_call[5] = { 0xE8u, 0x3Bu, 0xF2u, 0xFFu, 0xFFu };
 
     struct qnav_hud_blk existing_hud;
     memset(&existing_hud, 0, sizeof existing_hud);
@@ -573,7 +596,7 @@ static int install_render_hook(uint64_t *cave_rva_out) {
 
     unsigned char cur_call[5];
     if (!rd(call_addr, cur_call, 5)) {
-        L("hud: endscene call site 0x%llx unreadable", (unsigned long long)call_addr);
+        L("hud: flush call site 0x%llx unreadable", (unsigned long long)call_addr);
         return 0;
     }
 
@@ -606,7 +629,7 @@ static int install_render_hook(uint64_t *cave_rva_out) {
             is_vanilla = 1;
             usleep(50000);
         } else {
-            L("hud: endscene site points to unknown target 0x%llx; refusing to overwrite",
+            L("hud: flush site points to unknown target 0x%llx; refusing to overwrite",
               (unsigned long long)cur_target);
             return 0;
         }
@@ -640,7 +663,7 @@ static int install_render_hook(uint64_t *cave_rva_out) {
 }
 
 static int hud_create_panel_tex(int idx, uint32_t w, uint32_t h, uint64_t tm, uint64_t pc,
-                                struct qnav_hud_panel *out_p) {
+                                struct qnav_hud_panel *out_p, uint32_t *fmt_out) {
     const uint64_t hud_addr = QNAV_GAME_BASE + QNAV_HUD_RVA;
 
     /* 1) Request RawImage creation on game UI thread (qnav_hook.S) */
@@ -709,7 +732,7 @@ static int hud_create_panel_tex(int idx, uint32_t w, uint32_t h, uint64_t tm, ui
     }
     uint64_t tex_ui = 0, grc = 0, px_mem = 0;
     if (!rd(hud_addr + offsetof(struct qnav_hud_blk, tex_ui), &tex_ui, 8) ||
-        !hud_check_tex(img, tex_ui, w, h, &grc, &px_mem)) {
+        !hud_check_tex(idx, img, tex_ui, w, h, &grc, &px_mem, fmt_out)) {
         L("hud: panel %d texture check failed (img=0x%llx tex=0x%llx)",
           idx, (unsigned long long)img, (unsigned long long)tex_ui);
         return 0;
@@ -804,7 +827,7 @@ static void hud_init(struct qnav_hud_mgr *hm, const struct qnav_cfg *cfg) {
     blk.target_hal         = hal;
     blk.fn_rawimage_create = QNAV_FN_RAWIMAGE_CREATE;
     blk.fn_tm_create_tex   = QNAV_FN_TM_CREATE_TEX;
-    blk.fn_endscene_inner  = QNAV_FN_ENDSCENE_INNER;
+    blk.fn_hal_flush       = QNAV_FN_HAL_FLUSH;
     blk.fn_apply_blend     = QNAV_FN_APPLY_BLEND;
     blk.fn_apply_raster    = QNAV_FN_APPLY_RASTER;
     blk.fn_set_shader      = QNAV_FN_SET_SHADER;
@@ -822,12 +845,14 @@ static void hud_init(struct qnav_hud_mgr *hm, const struct qnav_cfg *cfg) {
     if (have_prev) {
         for (int i = 0; i < 2; i++) {
             uint64_t grc = 0, px = 0;
+            uint32_t fmt = 0;
             if (prev.panels[i].pinned && prev.panels[i].w == pw[i] && prev.panels[i].h == ph[i] &&
-                hud_check_tex(prev.panels[i].img, prev.panels[i].tex_ui, pw[i], ph[i], &grc, &px)) {
+                hud_check_tex(i, prev.panels[i].img, prev.panels[i].tex_ui, pw[i], ph[i], &grc, &px, &fmt)) {
                 blk.panels[i] = prev.panels[i];
                 blk.panels[i].grc = grc;
                 blk.panels[i].px_mem = px;
                 blk.panels[i].visible = 0u;
+                hm->grc_fmt = fmt;
                 reuse_ok[i] = 1;
                 L("hud: reused panel %d from previous load (tex=0x%llx px=0x%llx)",
                   i, (unsigned long long)prev.panels[i].tex_ui, (unsigned long long)px);
@@ -862,29 +887,32 @@ static void hud_init(struct qnav_hud_mgr *hm, const struct qnav_cfg *cfg) {
         for (int i = 0; i < 2; i++) {
             if (reuse_ok[i]) continue;
             struct qnav_hud_panel np;
-            if (!hud_create_panel_tex(i, pw[i], ph[i], tm, pc, &np)) {
+            uint32_t fmt = 0;
+            if (!hud_create_panel_tex(i, pw[i], ph[i], tm, pc, &np, &fmt)) {
+                if (fmt) hm->grc_fmt = fmt;
                 L("hud: panel %d creation failed; falling back to toast", i);
                 return;
             }
+            hm->grc_fmt = fmt;
             blk.panels[i] = np;
             (void)wr(hud_addr + offsetof(struct qnav_hud_blk, panels[i]), &np, sizeof np);
         }
     }
 
-    /* Patch HAL::EndDisplay call site 0x00913576 -> render cave */
-    const unsigned char vanilla_call[5] = { 0xE8u, 0x25u, 0xE9u, 0xFFu, 0xFFu };
+    /* Patch HAL::Flush call site 0x00913490 -> render cave */
+    const unsigned char vanilla_call[5] = { 0xE8u, 0x3Bu, 0xF2u, 0xFFu, 0xFFu };
     unsigned char cur_call[5], new_call[5], chk_call[5];
     uint64_t cave_addr = QNAV_GAME_BASE + render_cave_rva;
-    if (rd(QNAV_ENDSCENE_CALL_ADDR, cur_call, 5) && memcmp(cur_call, vanilla_call, 5) == 0) {
-        if (!qnav_encode_call_rel32(new_call, QNAV_ENDSCENE_CALL_ADDR, cave_addr) ||
-            !wr_prot(QNAV_ENDSCENE_CALL_ADDR, new_call, 5) ||
-            !rd(QNAV_ENDSCENE_CALL_ADDR, chk_call, 5) ||
+    if (rd(QNAV_FLUSH_CALL_ADDR, cur_call, 5) && memcmp(cur_call, vanilla_call, 5) == 0) {
+        if (!qnav_encode_call_rel32(new_call, QNAV_FLUSH_CALL_ADDR, cave_addr) ||
+            !wr_prot(QNAV_FLUSH_CALL_ADDR, new_call, 5) ||
+            !rd(QNAV_FLUSH_CALL_ADDR, chk_call, 5) ||
             memcmp(new_call, chk_call, 5) != 0) {
-            L("hud: failed to patch endscene call @ 0x%llx", (unsigned long long)QNAV_ENDSCENE_CALL_ADDR);
+            L("hud: failed to patch flush call @ 0x%llx", (unsigned long long)QNAV_FLUSH_CALL_ADDR);
             return;
         }
-        L("hud: patched endscene call 0x%llx -> 0x%llx",
-          (unsigned long long)QNAV_ENDSCENE_CALL_ADDR, (unsigned long long)cave_addr);
+        L("hud: patched flush call 0x%llx -> 0x%llx",
+          (unsigned long long)QNAV_FLUSH_CALL_ADDR, (unsigned long long)cave_addr);
     }
 
     for (int i = 0; i < 2; i++) {
@@ -1457,7 +1485,7 @@ int main(void) {
 
     log_rotate_open();
     L("HQ Quick Nav v%s starting (lock=%d http=%d)", QNAV_VERSION, QNAV_LOCK_PORT, QNAV_HTTP_PORT);
-    update_status(-1, 0, 0, 0, 0, 0, 0, NULL, 0, 0, 0, 0, 0, NULL, "starting");
+    update_status(-1, 0, 0, 0, 0, 0, 0, NULL, 0, 0, 0, 0, 0, NULL, 0, "starting");
 
     pthread_t ht;
     pthread_create(&ht, NULL, http_thread, NULL);
@@ -1483,7 +1511,7 @@ int main(void) {
 
         g_pid = find_game_pid(&g_mvfg_loader, &g_mvfg_auto);
         if (g_pid <= 0) {
-            update_status(-1, 0, preset, tier_idx, edge_arrows, 0, g_last_model_hash, &ectx, 0, 0, 0, 0, 0, NULL, "waiting_game");
+            update_status(-1, 0, preset, tier_idx, edge_arrows, 0, g_last_model_hash, &ectx, 0, 0, 0, 0, 0, NULL, 0, "waiting_game");
             usleep(500000);
             continue;
         }
@@ -1497,7 +1525,7 @@ int main(void) {
         }
 
         if (!install_hooks()) {
-            update_status((int)g_pid, 0, preset, tier_idx, edge_arrows, 0, g_last_model_hash, &ectx, 0, 0, 0, 0, 0, NULL, "hook_failed");
+            update_status((int)g_pid, 0, preset, tier_idx, edge_arrows, 0, g_last_model_hash, &ectx, 0, 0, 0, 0, 0, NULL, 0, "hook_failed");
             usleep(2000000);
             continue;
         }
@@ -1653,7 +1681,7 @@ int main(void) {
             update_status((int)g_pid, qn_state, preset, tier_idx, edge_arrows, selected_cnt,
                           g_last_model_hash, &ectx,
                           ctrl.pad_calls, ctrl.foreach_calls, ctrl.shown_calls, ctrl.hidden_calls,
-                          hm.ready, hdp, "ok");
+                          hm.ready, hdp, hm.grc_fmt, "ok");
             usleep((is_open || animating) ? 16000 : 25000);
         }
     }

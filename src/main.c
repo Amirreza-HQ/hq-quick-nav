@@ -553,7 +553,7 @@ static int hud_check_tex(int idx, uint64_t img, uint64_t tex, uint32_t exp_w, ui
                          uint64_t *grc_out, uint64_t *px_mem_out, uint32_t *fmt_out) {
     uint64_t link = 0, vt = 0, p60 = 0, g = 0, m_tex = 0, mem = 0;
     uint16_t wh[2] = { 0, 0 };
-    uint32_t f3c = 0, f40 = 0, f44 = 0;
+    uint32_t f3c = 0, f40 = 0, f44 = 0, alloc_sz = 0;
     uint8_t probe[64];
     if (!img || !tex) return 0;
     if (!rd(img + 0x10ULL, &link, 8) || link != tex) return 0;
@@ -562,21 +562,28 @@ static int hud_check_tex(int idx, uint64_t img, uint64_t tex, uint32_t exp_w, ui
     if (g < 0x100000000ULL || (g & 7ULL)) return 0;
     if (!rd(g + 0x28ULL, &m_tex, 8) || m_tex < 0x100000ULL) return 0;
     if (!rd(g + 0x38ULL, wh, 4) || wh[0] != exp_w || wh[1] != exp_h) return 0;
-    if (!rd(g + 0x3CULL, &f3c, 4) || !rd(g + 0x40ULL, &f40, 4) || !rd(g + 0x44ULL, &f44, 4)) return 0;
+    if (!rd(g + 0x3CULL, &f3c, 4) || !rd(g + 0x40ULL, &f40, 4) ||
+        !rd(g + 0x44ULL, &f44, 4) || !rd(g + 0x54ULL, &alloc_sz, 4)) return 0;
     if (!rd(g + 0x18ULL, &mem, 8) || mem < 0x100000000ULL || (mem & 0xFFULL)) return 0;
+    uint32_t exp_sz = (uint32_t)(exp_w * exp_h * 4u);
     if (!rd(mem, probe, sizeof probe) ||
-        !rd(mem + (uint64_t)exp_w * (uint64_t)exp_h * 4ULL - sizeof probe, probe, sizeof probe)) {
+        !rd(mem + (uint64_t)exp_sz - sizeof probe, probe, sizeof probe)) {
         L("hud: panel %d px_mem=0x%llx head/tail unreadable", idx, (unsigned long long)mem);
         return 0;
     }
     if (fmt_out) *fmt_out = f3c;
-    L("hud: panel %d grc=0x%llx +28=0x%llx +3c=0x%x +40=0x%x +44=0x%x px=0x%llx %ux%u",
+    L("hud: panel %d grc=0x%llx +28=0x%llx +3c=0x%x +40=0x%x +44=0x%x +54=0x%x px=0x%llx %ux%u",
       idx, (unsigned long long)g, (unsigned long long)m_tex,
-      (unsigned)f3c, (unsigned)f40, (unsigned)f44,
+      (unsigned)f3c, (unsigned)f40, (unsigned)f44, (unsigned)alloc_sz,
       (unsigned long long)mem, (unsigned)wh[0], (unsigned)wh[1]);
     if (f3c != QNAV_GRC_FMT_LINEAR_RGBA8) {
         L("hud: panel %d grc+0x3c=0x%x != 0x%x (non-linear); refusing unsafe GPU write",
           idx, (unsigned)f3c, (unsigned)QNAV_GRC_FMT_LINEAR_RGBA8);
+        return 0;
+    }
+    if (alloc_sz != exp_sz) {
+        L("hud: panel %d grc+0x54=0x%x != expected 0x%x; refusing unsafe GPU write",
+          idx, (unsigned)alloc_sz, (unsigned)exp_sz);
         return 0;
     }
     if (grc_out) *grc_out = g;

@@ -3,7 +3,7 @@
  *
  * Calls fn_hal_flush(HAL*) FIRST so all pending Scaleform work is flushed cleanly
  * while the scene/display state and render target stack are still intact.
- * Then, only when HS_InScene|HS_InDisplay and quadVB are valid, draws up to 2
+ * Then, only when HS_InScene|HS_InDisplay and quadVB are valid, draws up to 9
  * premultiplied RGBA8 textured screen-space quads through GTA VI's Scaleform
  * HAL pipeline.
  *
@@ -117,20 +117,18 @@ qnav_render_hook:
     jb    .Ldone
     movl  %r15d, 0xAC(%r12)         /* drawn_frame_id = game_frame_id */
 
-    /* Draw panel 0 (Top Filter Bar) and panel 1 (Bottom-Left Prompts). */
+    /* Draw up to 9 radial wheel HUD quads (base, tick ring, 5 icons, halo, hub). */
     xorl  %r15d, %r15d
 .Lpanel_loop:
-    cmpl  $2, %r15d
+    cmpl  $9, %r15d
     jae   .Ldone
     movq  %r15, %rax
-    imulq $0xA0, %rax, %rax
-    leaq  0xE0(%r12,%rax,1), %r14   /* %r14 = &hud->panels[i] */
+    imulq $0x70, %rax, %rax
+    leaq  0xE0(%r12,%rax,1), %r14   /* %r14 = &hud->quads[i] */
 
-    cmpl  $0, 0x88(%r14)            /* panel->visible != 0? */
+    cmpl  $0, 0x68(%r14)            /* quad->visible != 0? */
     je    .Lnext_panel
-    cmpq  $0, 0x60(%r14)            /* panel->tex_ui != 0? */
-    je    .Lnext_panel
-    cmpq  $0, 0x68(%r14)            /* panel->grc != 0? */
+    cmpq  $0, 0x60(%r14)            /* quad->tex_ui != 0? */
     je    .Lnext_panel
 
     /* 1) Normal premultiplied alpha blend + Solid raster mode */

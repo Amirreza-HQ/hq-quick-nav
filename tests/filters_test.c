@@ -21,22 +21,22 @@ static struct qnav_blip_info mk(uint32_t idx, uint32_t cat, uint32_t style, floa
 }
 
 int main(void) {
-    /* 1) Config v5 defaults, custom parse, format round-trip */
+    /* 1) Config v6 defaults, custom parse, format round-trip */
     struct qnav_cfg cfg;
     qnav_cfg_defaults(&cfg);
-    assert(cfg.config_version == 5);
+    assert(cfg.config_version == 6);
     assert(cfg.default_tab == 0);
     assert(cfg.always_reset_tab == 1);
     assert(cfg.tier_counts[0] == 6 && cfg.tier_counts[1] == 10 && cfg.tier_counts[2] == 15);
     assert(cfg.auto_nearby_radius_m == 300);
     assert(cfg.veh_dropoff_window_min == 40);
     assert(cfg.hud_enabled == 1);
-    assert(cfg.ui_pos == QNAV_UI_POS_TOP_RIGHT);
+    assert(cfg.ui_pos == QNAV_UI_POS_BOTTOM_LEFT);
     assert(cfg.toast == 0);
     assert(cfg.quick_main_inc.cnt == 1 && cfg.quick_main_inc.items[0].val == QNAV_GRP_MAIN_ICONS);
 
     qnav_cfg_parse(&cfg,
-        "config_version=5\n"
+        "config_version=6\n"
         "default_tab=1\n"
         "always_reset_tab=0\n"
         "tier_counts=4,8,12\n"

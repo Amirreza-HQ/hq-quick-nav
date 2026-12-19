@@ -1,5 +1,6 @@
 #include <arpa/inet.h>
 #include <errno.h>
+#include <math.h>
 #include <netinet/in.h>
 #include <pthread.h>
 #include <stdarg.h>
@@ -447,8 +448,8 @@ static int load_or_create_cfg(struct qnav_cfg *cfg, time_t *seen_mtime, int forc
         fclose(f);
     }
 
-    if (strstr(buf, "config_version=5") == NULL) {
-        const char *bak = "/data/hq_quick_nav/config.v4.bak";
+    if (strstr(buf, "config_version=6") == NULL) {
+        const char *bak = "/data/hq_quick_nav/config.v5.bak";
         (void)unlink(bak);
         (void)rename(QNAV_CONF, bak);
         write_default_cfg(cfg, seen_mtime);
@@ -462,7 +463,7 @@ static int load_or_create_cfg(struct qnav_cfg *cfg, time_t *seen_mtime, int forc
       (int)cfg->tier_counts[0], (int)cfg->tier_counts[1], (int)cfg->tier_counts[2],
       (int)cfg->auto_nearby_radius_m, (int)cfg->veh_dropoff_window_min,
       (int)cfg->show_prompts, (int)cfg->hud_enabled,
-      (cfg->ui_pos == QNAV_UI_POS_TOP_LEFT) ? "top_left" : "top_right",
+      qnav_ui_pos_name(cfg->ui_pos),
       (int)cfg->toast,
       cfg->ev_model_cnt, cfg->gas_model_cnt);
     return 1;
@@ -517,37 +518,186 @@ static int wait_for_game_and_mvfg(void) {
 }
 
 /* =========================================================================
- * Native In-Game GPU HUD (Scaleform HAL render hook + 2 pinned RGBA8 textures)
+ * Native In-Game GPU Radial Wheel HUD (3 pinned RGBA8 textures + 9 quads)
  * ========================================================================= */
-static uint32_t g_bar_px[QNAV_HUD_BAR_W * QNAV_HUD_BAR_H];
-static uint32_t g_prompt_px[QNAV_HUD_PROMPT_W * QNAV_HUD_PROMPT_H];
+static uint32_t g_wheel_px[QNAV_HUD_WHEEL_W * QNAV_HUD_WHEEL_H];
+static uint32_t g_atlas_px[QNAV_HUD_ATLAS_W * QNAV_HUD_ATLAS_H];
+static uint32_t g_hub_px[QNAV_HUD_HUB_W * QNAV_HUD_HUB_H];
+
+struct qnav_tex_slot {
+    uint64_t tex_ui;
+    uint64_t grc;
+    uint64_t img;
+    uint64_t px_mem;
+    uint32_t w;
+    uint32_t h;
+};
 
 struct qnav_hud_mgr {
     int ready;
     int tex_ok;
     int render_hook_ok;
-    uint64_t px_mem[QNAV_HUD_PANEL_COUNT];
-    uint32_t w[QNAV_HUD_PANEL_COUNT];
-    uint32_t h[QNAV_HUD_PANEL_COUNT];
+    struct qnav_tex_slot tex[QNAV_HUD_TEX_COUNT]; /* 0=wheel, 1=atlas, 2=hub */
     uint32_t grc_fmt;
 
-    /* Animation state */
-    float open_t;       /* 0.0 (hidden) .. 1.0 (fully visible) */
-    float anim_tab_pos; /* 0.0 .. 4.0 smooth sliding highlight */
-    float tab_start;
-    float tab_target;
-    uint64_t tab_anim_start_ms;
+    /* Critically-damped spring animation state (zero GPU writes while moving!) */
+    float open_t;       /* 0.0 (hidden) .. 1.0 (settled) */
+    float open_vel;
+    float anim_angle;   /* continuous 5-slot ring position */
+    float angle_vel;
+    float target_angle;
+    float snap_pulse;   /* 1.0 -> 0.0 lock-in pulse on tab/button press */
     uint64_t last_tick_ms;
-    int bar_dirty;
-    int prompt_dirty;
+
+    int hub_dirty;
     int last_preset;
     int last_tier;
     int last_edge;
     int last_cnt;
     int last_ev;
     int last_drop;
-    int last_prompts_on;
 };
+
+/* =========================================================================
+ * Native GTA VI GXT2 Prompt Injector (same bank & pattern as HQ Cash Control)
+ * ========================================================================= */
+struct qnav_gxt_slot {
+    uint64_t obj_addr;
+    uint64_t orig_ptr;
+    char     orig_text[32];
+    int      is_short; /* 0 = CAM ("Change Camera"/"Switch View"/"Move Camera"), 1 = CAM2 ("Camera") */
+    int      ready;
+    int      patched;
+};
+
+#define QNAV_GXT_SLOT_MAX (QNAV_GXT_CAM_COUNT + QNAV_GXT_CAM2_COUNT)
+
+struct qnav_gxt_mgr {
+    int bank_ok;
+    int armed;
+    struct qnav_gxt_slot slots[QNAV_GXT_SLOT_MAX];
+    int slot_cnt;
+    uint64_t pulse_until_ms[4]; /* L2, R2, Cross, Touchpad */
+    char last_cam[QNAV_GXT_BUF_CAP];
+    char last_cam2[QNAV_GXT_BUF_CAP];
+};
+
+static void gxt_init(struct qnav_gxt_mgr *gm) {
+    memset(gm, 0, sizeof *gm);
+    uint64_t vt = 0;
+    if (!rd(QNAV_GXT_BANK_BASE, &vt, 8) || vt != QNAV_GAME_BASE + QNAV_GXT_BANK_VTABLE) {
+        L("gxt: bank @ 0x%llx vt=0x%llx mismatch; native prompts disabled",
+          (unsigned long long)QNAV_GXT_BANK_BASE, (unsigned long long)vt);
+        return;
+    }
+    gm->bank_ok = 1;
+    int ok_cnt = 0;
+    for (uint32_t i = 0; i < QNAV_GXT_CAM_COUNT; i++) {
+        struct qnav_gxt_slot *s = &gm->slots[gm->slot_cnt++];
+        uint64_t cls = 0, ptr = 0;
+        if (rd(QNAV_GXT_CAM_OBJS[i], &cls, 8) && cls == QNAV_GAME_BASE + QNAV_GXT_TXT_CLASS &&
+            rd(QNAV_GXT_CAM_OBJS[i] + 8ULL, &ptr, 8) && ptr > 0x100000ULL) {
+            memset(s->orig_text, 0, sizeof s->orig_text);
+            (void)rd(ptr, s->orig_text, sizeof s->orig_text - 1);
+            s->obj_addr = QNAV_GXT_CAM_OBJS[i];
+            s->orig_ptr = ptr;
+            s->is_short = 0;
+            s->ready = 1;
+            ok_cnt++;
+        }
+    }
+    for (uint32_t i = 0; i < QNAV_GXT_CAM2_COUNT; i++) {
+        struct qnav_gxt_slot *s = &gm->slots[gm->slot_cnt++];
+        uint64_t cls = 0, ptr = 0;
+        if (rd(QNAV_GXT_CAM2_OBJS[i], &cls, 8) && cls == QNAV_GAME_BASE + QNAV_GXT_TXT_CLASS &&
+            rd(QNAV_GXT_CAM2_OBJS[i] + 8ULL, &ptr, 8) && ptr > 0x100000ULL) {
+            memset(s->orig_text, 0, sizeof s->orig_text);
+            (void)rd(ptr, s->orig_text, sizeof s->orig_text - 1);
+            s->obj_addr = QNAV_GXT_CAM2_OBJS[i];
+            s->orig_ptr = ptr;
+            s->is_short = 1;
+            s->ready = 1;
+            ok_cnt++;
+        }
+    }
+    L("gxt: native prompt bank ready (%d/%d camera slots verified)", ok_cnt, gm->slot_cnt);
+}
+
+static void gxt_restore(struct qnav_gxt_mgr *gm) {
+    if (!gm || !gm->bank_ok) return;
+    int restored = 0;
+    for (int i = 0; i < gm->slot_cnt; i++) {
+        struct qnav_gxt_slot *s = &gm->slots[i];
+        if (s->ready && s->patched) {
+            if (wr(s->obj_addr + 8ULL, &s->orig_ptr, 8)) {
+                s->patched = 0;
+                restored++;
+            }
+        }
+    }
+    gm->armed = 0;
+    gm->last_cam[0] = 0;
+    gm->last_cam2[0] = 0;
+    if (restored) L("gxt: restored %d native prompt slots", restored);
+}
+
+static void gxt_trigger_pulse(struct qnav_gxt_mgr *gm, int bit_idx, uint64_t t_now) {
+    if (!gm || bit_idx < 0 || bit_idx >= 4) return;
+    gm->pulse_until_ms[bit_idx] = t_now + 260ULL;
+}
+
+static void gxt_update(struct qnav_gxt_mgr *gm, int want_arm, int preset, int tier_idx,
+                       int edge_arrows, const struct qnav_cfg *cfg, uint64_t t_now) {
+    if (!gm || !gm->bank_ok) return;
+    if (!want_arm || !cfg || !cfg->show_prompts) {
+        if (gm->armed) gxt_restore(gm);
+        return;
+    }
+
+    uint32_t pulse_mask = 0u;
+    for (int b = 0; b < 4; b++) {
+        if (t_now < gm->pulse_until_ms[b])
+            pulse_mask |= (1u << b);
+    }
+
+    struct qnav_hud_state st;
+    memset(&st, 0, sizeof st);
+    st.preset = preset;
+    st.tier_idx = tier_idx;
+    st.edge_arrows = edge_arrows;
+    st.tier_counts[0] = cfg->tier_counts[0];
+    st.tier_counts[1] = cfg->tier_counts[1];
+    st.tier_counts[2] = cfg->tier_counts[2];
+    st.show_prompts = 1;
+
+    char buf_cam[QNAV_GXT_BUF_CAP];
+    char buf_cam2[QNAV_GXT_BUF_CAP];
+    qnav_format_native_prompt(buf_cam,  sizeof buf_cam,  &st, "Change Camera", pulse_mask);
+    qnav_format_native_prompt(buf_cam2, sizeof buf_cam2, &st, "Camera",        pulse_mask);
+
+    uint64_t dst_cam  = QNAV_GAME_BASE + QNAV_GXT_BUF_CAM_RVA;
+    uint64_t dst_cam2 = QNAV_GAME_BASE + QNAV_GXT_BUF_CAM2_RVA;
+
+    if (!gm->armed || strcmp(buf_cam, gm->last_cam) != 0) {
+        if (wr(dst_cam, buf_cam, strlen(buf_cam) + 1))
+            snprintf(gm->last_cam, sizeof gm->last_cam, "%s", buf_cam);
+    }
+    if (!gm->armed || strcmp(buf_cam2, gm->last_cam2) != 0) {
+        if (wr(dst_cam2, buf_cam2, strlen(buf_cam2) + 1))
+            snprintf(gm->last_cam2, sizeof gm->last_cam2, "%s", buf_cam2);
+    }
+
+    if (!gm->armed) {
+        for (int i = 0; i < gm->slot_cnt; i++) {
+            struct qnav_gxt_slot *s = &gm->slots[i];
+            if (!s->ready) continue;
+            uint64_t dst = s->is_short ? dst_cam2 : dst_cam;
+            if (wr(s->obj_addr + 8ULL, &dst, 8))
+                s->patched = 1;
+        }
+        gm->armed = 1;
+    }
+}
 
 static int hud_check_tex(int idx, uint64_t img, uint64_t tex, uint32_t exp_w, uint32_t exp_h,
                          uint64_t *grc_out, uint64_t *px_mem_out, uint32_t *fmt_out) {
@@ -669,8 +819,8 @@ static int install_render_hook(uint64_t *cave_rva_out) {
     return 1;
 }
 
-static int hud_create_panel_tex(int idx, uint32_t w, uint32_t h, uint64_t tm, uint64_t pc,
-                                struct qnav_hud_panel *out_p, uint32_t *fmt_out) {
+static int hud_create_tex_slot(int idx, uint32_t w, uint32_t h, uint64_t tm, uint64_t pc,
+                               struct qnav_tex_slot *out_s, uint32_t *fmt_out) {
     const uint64_t hud_addr = QNAV_GAME_BASE + QNAV_HUD_RVA;
 
     /* 1) Request RawImage creation on game UI thread (qnav_hook.S) */
@@ -708,7 +858,7 @@ static int hud_create_panel_tex(int idx, uint32_t w, uint32_t h, uint64_t tm, ui
         return 0;
     }
     /* Zero initial pixels cleanly before CreateTexture uploads them */
-    static uint8_t zero_row[QNAV_HUD_BAR_W * 4u];
+    static uint8_t zero_row[QNAV_HUD_WHEEL_W * 4u];
     memset(zero_row, 0, (size_t)w * 4u);
     for (uint32_t r = 0; r < h; r++) {
         if (!wr(idesc.data + (uint64_t)r * idesc.pitch, zero_row, (size_t)w * 4u)) {
@@ -757,17 +907,14 @@ static int hud_create_panel_tex(int idx, uint32_t w, uint32_t h, uint64_t tm, ui
         return 0;
     }
 
-    memset(out_p, 0, sizeof *out_p);
-    qnav_hud_set_identity_uv(out_p->uv);
-    out_p->tex_ui = tex_ui;
-    out_p->grc    = grc;
-    out_p->img    = img;
-    out_p->px_mem = px_mem;
-    out_p->w      = w;
-    out_p->h      = h;
-    out_p->visible = 0u;
-    out_p->pinned = 1u;
-    L("hud: panel %d ready (tex=0x%llx grc=0x%llx px=0x%llx %ux%u pitch=%llu rc=%u->%u)",
+    memset(out_s, 0, sizeof *out_s);
+    out_s->tex_ui = tex_ui;
+    out_s->grc    = grc;
+    out_s->img    = img;
+    out_s->px_mem = px_mem;
+    out_s->w      = w;
+    out_s->h      = h;
+    L("hud: tex %d ready (tex=0x%llx grc=0x%llx px=0x%llx %ux%u pitch=%llu rc=%u->%u)",
       idx, (unsigned long long)tex_ui, (unsigned long long)grc, (unsigned long long)px_mem,
       (unsigned)w, (unsigned)h, (unsigned long long)idesc.pitch, (unsigned)rc, (unsigned)rc_new);
     return 1;
@@ -781,9 +928,7 @@ static void hud_init(struct qnav_hud_mgr *hm, const struct qnav_cfg *cfg) {
     hm->last_cnt = -1;
     hm->last_ev = -1;
     hm->last_drop = -1;
-    hm->last_prompts_on = -1;
-    hm->bar_dirty = 1;
-    hm->prompt_dirty = 1;
+    hm->hub_dirty = 1;
 
     if (!qnav_hud_init_font()) {
         L("hud: embedded font init failed");
@@ -812,13 +957,6 @@ static void hud_init(struct qnav_hud_mgr *hm, const struct qnav_cfg *cfg) {
         return;
     }
 
-    /* Check if an earlier payload already created and pinned our 2 textures */
-    struct qnav_hud_blk prev;
-    memset(&prev, 0, sizeof prev);
-    int have_prev = rd(hud_addr, &prev, sizeof prev) &&
-                    prev.magic == QNAV_HUD_MAGIC &&
-                    prev.version == QNAV_HUD_ABI_VER;
-
     uint64_t render_cave_rva = 0;
     if (!install_render_hook(&render_cave_rva)) {
         L("hud: render hook install failed; falling back to toast");
@@ -829,7 +967,7 @@ static void hud_init(struct qnav_hud_mgr *hm, const struct qnav_cfg *cfg) {
     memset(&blk, 0, sizeof blk);
     blk.magic              = QNAV_HUD_MAGIC;
     blk.version            = QNAV_HUD_ABI_VER;
-    blk.ui_enabled         = 0u; /* enable ONLY after both panels ready */
+    blk.ui_enabled         = 0u; /* enable ONLY after all 3 textures ready */
     blk.render_cave_rva    = render_cave_rva;
     blk.target_hal         = hal;
     blk.fn_rawimage_create = QNAV_FN_RAWIMAGE_CREATE;
@@ -845,28 +983,6 @@ static void hud_init(struct qnav_hud_mgr *hm, const struct qnav_cfg *cfg) {
     blk.fn_cache_flush     = QNAV_FN_CACHE_FLUSH;
     blk.passes_per_frame   = 1u;
 
-    /* Preserve live panels if hot-reloading on the same GTA VI session */
-    const uint32_t pw[2] = { QNAV_HUD_BAR_W, QNAV_HUD_PROMPT_W };
-    const uint32_t ph[2] = { QNAV_HUD_BAR_H, QNAV_HUD_PROMPT_H };
-    int reuse_ok[2] = { 0, 0 };
-    if (have_prev) {
-        for (int i = 0; i < 2; i++) {
-            uint64_t grc = 0, px = 0;
-            uint32_t fmt = 0;
-            if (prev.panels[i].pinned && prev.panels[i].w == pw[i] && prev.panels[i].h == ph[i] &&
-                hud_check_tex(i, prev.panels[i].img, prev.panels[i].tex_ui, pw[i], ph[i], &grc, &px, &fmt)) {
-                blk.panels[i] = prev.panels[i];
-                blk.panels[i].grc = grc;
-                blk.panels[i].px_mem = px;
-                blk.panels[i].visible = 0u;
-                hm->grc_fmt = fmt;
-                reuse_ok[i] = 1;
-                L("hud: reused panel %d from previous load (tex=0x%llx px=0x%llx)",
-                  i, (unsigned long long)prev.panels[i].tex_ui, (unsigned long long)px);
-            }
-        }
-    }
-
     if (!wr(hud_addr, &blk, sizeof blk)) {
         L("hud: failed to write qnav_hud_blk");
         return;
@@ -878,32 +994,40 @@ static void hud_init(struct qnav_hud_mgr *hm, const struct qnav_cfg *cfg) {
         return;
     }
 
-    /* Resolve pthread_create only if we need to allocate new textures */
-    if (!reuse_ok[0] || !reuse_ok[1]) {
-        uint64_t pc = 0;
-        static const char *const libs[] = { "libkernel.sprx", "libkernel_web.sprx", "libkernel_sys.sprx" };
-        uint32_t lh = 0;
-        for (int i = 0; i < 3 && !pc; i++) {
-            if (!kx_dynlib_handle(g_pid, libs[i], &lh) && lh)
-                pc = (uint64_t)kx_dynlib_dlsym(g_pid, lh, "pthread_create");
-        }
-        if (!pc) {
-            L("hud: pthread_create not found in target process");
+    uint64_t pc = 0;
+    static const char *const libs[] = { "libkernel.sprx", "libkernel_web.sprx", "libkernel_sys.sprx" };
+    uint32_t lh = 0;
+    for (int i = 0; i < 3 && !pc; i++) {
+        if (!kx_dynlib_handle(g_pid, libs[i], &lh) && lh)
+            pc = (uint64_t)kx_dynlib_dlsym(g_pid, lh, "pthread_create");
+    }
+    if (!pc) {
+        L("hud: pthread_create not found in target process");
+        return;
+    }
+
+    const uint32_t tw[QNAV_HUD_TEX_COUNT] = { QNAV_HUD_WHEEL_W, QNAV_HUD_ATLAS_W, QNAV_HUD_HUB_W };
+    const uint32_t th[QNAV_HUD_TEX_COUNT] = { QNAV_HUD_WHEEL_H, QNAV_HUD_ATLAS_H, QNAV_HUD_HUB_H };
+    for (int i = 0; i < (int)QNAV_HUD_TEX_COUNT; i++) {
+        uint32_t fmt = 0;
+        if (!hud_create_tex_slot(i, tw[i], th[i], tm, pc, &hm->tex[i], &fmt)) {
+            if (fmt) hm->grc_fmt = fmt;
+            L("hud: tex %d creation failed; falling back to toast", i);
             return;
         }
-        for (int i = 0; i < 2; i++) {
-            if (reuse_ok[i]) continue;
-            struct qnav_hud_panel np;
-            uint32_t fmt = 0;
-            if (!hud_create_panel_tex(i, pw[i], ph[i], tm, pc, &np, &fmt)) {
-                if (fmt) hm->grc_fmt = fmt;
-                L("hud: panel %d creation failed; falling back to toast", i);
-                return;
-            }
-            hm->grc_fmt = fmt;
-            blk.panels[i] = np;
-            (void)wr(hud_addr + offsetof(struct qnav_hud_blk, panels[i]), &np, sizeof np);
-        }
+        hm->grc_fmt = fmt;
+    }
+
+    /* Render & upload STATIC wheel base (512x512) and atlas (512x512) ONCE! */
+    qnav_hud_draw_wheel_base(g_wheel_px, QNAV_HUD_WHEEL_W, QNAV_HUD_WHEEL_H);
+    if (!wr_gpu(hm->tex[0].px_mem, g_wheel_px, sizeof g_wheel_px)) {
+        L("hud: wheel_base GPU upload failed");
+        return;
+    }
+    qnav_hud_draw_atlas(g_atlas_px, QNAV_HUD_ATLAS_W, QNAV_HUD_ATLAS_H);
+    if (!wr_gpu(hm->tex[1].px_mem, g_atlas_px, sizeof g_atlas_px)) {
+        L("hud: atlas GPU upload failed");
+        return;
     }
 
     /* Patch HAL::Flush call site 0x00913490 -> render cave */
@@ -922,18 +1046,13 @@ static void hud_init(struct qnav_hud_mgr *hm, const struct qnav_cfg *cfg) {
           (unsigned long long)QNAV_FLUSH_CALL_ADDR, (unsigned long long)cave_addr);
     }
 
-    for (int i = 0; i < 2; i++) {
-        hm->px_mem[i] = blk.panels[i].px_mem;
-        hm->w[i] = blk.panels[i].w;
-        hm->h[i] = blk.panels[i].h;
-    }
     hm->tex_ok = 1;
     hm->render_hook_ok = 1;
     hm->ready = 1;
 
     uint32_t en = (cfg && cfg->hud_enabled) ? 1u : 0u;
     (void)wr(hud_addr + offsetof(struct qnav_hud_blk, ui_enabled), &en, 4);
-    L("hud: native GPU HUD ready (ui_enabled=%u hal=0x%llx tm=0x%llx)",
+    L("hud: 3-tex GPU radial wheel ready (ui_enabled=%u hal=0x%llx tm=0x%llx)",
       (unsigned)en, (unsigned long long)hal, (unsigned long long)tm);
 }
 
@@ -945,26 +1064,29 @@ static void hud_set_enabled(int en) {
 static void hud_hide_now(struct qnav_hud_mgr *hm) {
     if (!hm || !hm->ready) return;
     hm->open_t = 0.0f;
-    uint32_t z = 0u;
-    const uint64_t hud_addr = QNAV_GAME_BASE + QNAV_HUD_RVA;
-    (void)wr(hud_addr + offsetof(struct qnav_hud_blk, panels[0].visible), &z, 4);
-    (void)wr(hud_addr + offsetof(struct qnav_hud_blk, panels[1].visible), &z, 4);
+    hm->open_vel = 0.0f;
+    struct qnav_hud_quad zero_q[QNAV_HUD_QUAD_COUNT];
+    memset(zero_q, 0, sizeof zero_q);
+    (void)wr(QNAV_GAME_BASE + QNAV_HUD_RVA + offsetof(struct qnav_hud_blk, quads),
+             zero_q, sizeof zero_q);
 }
 
 static void hud_on_tab_change(struct qnav_hud_mgr *hm, int new_preset, int immediate) {
     if (!hm) return;
+    hm->target_angle = (float)new_preset;
     if (immediate) {
-        hm->tab_start = (float)new_preset;
-        hm->tab_target = (float)new_preset;
-        hm->anim_tab_pos = (float)new_preset;
-        hm->tab_anim_start_ms = 0;
+        hm->anim_angle = (float)new_preset;
+        hm->angle_vel = 0.0f;
+        hm->snap_pulse = 0.55f;
     } else {
-        hm->tab_start = hm->anim_tab_pos;
-        hm->tab_target = (float)new_preset;
-        hm->tab_anim_start_ms = now_ms();
+        hm->snap_pulse = 1.0f;
     }
-    hm->bar_dirty = 1;
-    hm->prompt_dirty = 1;
+    hm->hub_dirty = 1;
+}
+
+static void hud_bump_pulse(struct qnav_hud_mgr *hm, float amt) {
+    if (!hm) return;
+    if (amt > hm->snap_pulse) hm->snap_pulse = amt;
 }
 
 static int hud_tick(struct qnav_hud_mgr *hm, int qn_open, int preset, int tier_idx,
@@ -972,97 +1094,95 @@ static int hud_tick(struct qnav_hud_mgr *hm, int qn_open, int preset, int tier_i
                     const struct qnav_eval_ctx *ctx) {
     if (!hm || !hm->ready) return 0;
     uint64_t t = now_ms();
-    float dt = hm->last_tick_ms ? (float)(t - hm->last_tick_ms) * 0.001f : 0.016f;
-    if (dt > 0.05f) dt = 0.05f;
+    float dt = hm->last_tick_ms ? (float)(t - hm->last_tick_ms) * 0.001f : 0.008f;
+    if (dt > 0.033f) dt = 0.033f;
+    if (dt < 0.001f) dt = 0.001f;
     hm->last_tick_ms = t;
 
     int want_on = (qn_open && cfg->hud_enabled);
     float target_open = want_on ? 1.0f : 0.0f;
     float prev_open_t = hm->open_t;
-    if (hm->open_t < target_open) {
-        hm->open_t += dt / 0.14f;
-        if (hm->open_t > 1.0f) hm->open_t = 1.0f;
-    } else if (hm->open_t > target_open) {
-        hm->open_t -= dt / 0.11f;
-        if (hm->open_t < 0.0f) hm->open_t = 0.0f;
-    }
-    /* Smooth cubic ease-out */
-    float inv = 1.0f - hm->open_t;
-    float eased_open = 1.0f - inv * inv * inv;
 
-    int tab_anim = 0;
-    if (hm->tab_anim_start_ms != 0) {
-        float el = (float)(t - hm->tab_anim_start_ms) / 160.0f;
-        if (el >= 1.0f) {
-            hm->anim_tab_pos = hm->tab_target;
-            hm->tab_anim_start_ms = 0;
-        } else {
-            float ie = 1.0f - el;
-            float e = 1.0f - ie * ie * ie;
-            hm->anim_tab_pos = hm->tab_start + (hm->tab_target - hm->tab_start) * e;
-            tab_anim = 1;
-        }
-        hm->bar_dirty = 1;
+    /* Critically-damped spring for silky open/close pop (omega=28 rad/s) */
+    const float w_open = want_on ? 28.0f : 32.0f;
+    float fo = w_open * w_open * (target_open - hm->open_t) - 2.0f * w_open * hm->open_vel;
+    hm->open_vel += fo * dt;
+    hm->open_t += hm->open_vel * dt;
+    if (hm->open_t < 0.0f) { hm->open_t = 0.0f; hm->open_vel = 0.0f; }
+    if (hm->open_t > 1.08f) { hm->open_t = 1.08f; }
+    if (fabsf(target_open - hm->open_t) < 0.002f && fabsf(hm->open_vel) < 0.01f) {
+        hm->open_t = target_open;
+        hm->open_vel = 0.0f;
+    }
+
+    /* Critically-damped spring for shortest-path circular wheel spin (omega=22 rad/s) */
+    float da = qnav_wrap_delta5(hm->anim_angle, hm->target_angle);
+    const float w_rot = 22.0f;
+    float fr = w_rot * w_rot * da - 2.0f * w_rot * hm->angle_vel;
+    hm->angle_vel += fr * dt;
+    hm->anim_angle = qnav_wrap_pos5(hm->anim_angle + hm->angle_vel * dt);
+    int rot_anim = 1;
+    if (fabsf(qnav_wrap_delta5(hm->anim_angle, hm->target_angle)) < 0.002f && fabsf(hm->angle_vel) < 0.01f) {
+        hm->anim_angle = hm->target_angle;
+        hm->angle_vel = 0.0f;
+        rot_anim = 0;
+    }
+
+    /* Crisp lock-in glow pulse decay (~220 ms) */
+    if (hm->snap_pulse > 0.001f) {
+        hm->snap_pulse -= dt * 4.5f;
+        if (hm->snap_pulse < 0.0f) hm->snap_pulse = 0.0f;
+    } else {
+        hm->snap_pulse = 0.0f;
     }
 
     int ev = ctx ? (int)ctx->veh_is_ev : 0;
     int dr = ctx ? (int)ctx->veh_dropoff_active : 0;
     if (preset != hm->last_preset || tier_idx != hm->last_tier ||
         edge_arrows != hm->last_edge || marker_cnt != hm->last_cnt ||
-        ev != hm->last_ev || dr != hm->last_drop || cfg->show_prompts != hm->last_prompts_on) {
-        hm->bar_dirty = 1;
-        hm->prompt_dirty = 1;
+        ev != hm->last_ev || dr != hm->last_drop) {
+        hm->hub_dirty = 1;
         hm->last_preset = preset;
         hm->last_tier = tier_idx;
         hm->last_edge = edge_arrows;
         hm->last_cnt = marker_cnt;
         hm->last_ev = ev;
         hm->last_drop = dr;
-        hm->last_prompts_on = cfg->show_prompts;
     }
 
-    const uint64_t hud_addr = QNAV_GAME_BASE + QNAV_HUD_RVA;
     if (hm->open_t > 0.005f || prev_open_t > 0.005f) {
-        struct qnav_hud_state st;
-        st.preset = preset;
-        st.anim_tab_pos = hm->anim_tab_pos;
-        st.tier_idx = tier_idx;
-        st.edge_arrows = edge_arrows;
-        st.marker_count = marker_cnt;
-        st.veh_is_ev = ev;
-        st.auto_radius_m = cfg->auto_nearby_radius_m;
-        st.tier_counts[0] = cfg->tier_counts[0];
-        st.tier_counts[1] = cfg->tier_counts[1];
-        st.tier_counts[2] = cfg->tier_counts[2];
-        st.show_prompts = cfg->show_prompts;
-        st.dropoff_active = dr;
-
-        if (hm->bar_dirty && hm->px_mem[0]) {
-            qnav_hud_draw_bar(g_bar_px, hm->w[0], hm->h[0], &st);
-            (void)wr_gpu(hm->px_mem[0], g_bar_px, (size_t)hm->w[0] * (size_t)hm->h[0] * 4u);
-            hm->bar_dirty = 0;
-        }
-        if (hm->prompt_dirty && hm->px_mem[1]) {
-            qnav_hud_draw_prompts(g_prompt_px, hm->w[1], hm->h[1], &st);
-            (void)wr_gpu(hm->px_mem[1], g_prompt_px, (size_t)hm->w[1] * (size_t)hm->h[1] * 4u);
-            hm->prompt_dirty = 0;
+        /* Upload hub texture ONLY when text/badges actually changed — NEVER during rotation! */
+        if (hm->hub_dirty && hm->tex[2].px_mem) {
+            struct qnav_hud_state st;
+            st.preset = preset;
+            st.anim_angle = hm->anim_angle;
+            st.tier_idx = tier_idx;
+            st.edge_arrows = edge_arrows;
+            st.marker_count = marker_cnt;
+            st.veh_is_ev = ev;
+            st.auto_radius_m = cfg->auto_nearby_radius_m;
+            st.tier_counts[0] = cfg->tier_counts[0];
+            st.tier_counts[1] = cfg->tier_counts[1];
+            st.tier_counts[2] = cfg->tier_counts[2];
+            st.show_prompts = cfg->show_prompts;
+            st.dropoff_active = dr;
+            qnav_hud_draw_hub(g_hub_px, hm->tex[2].w, hm->tex[2].h, &st);
+            (void)wr_gpu(hm->tex[2].px_mem, g_hub_px,
+                         (size_t)hm->tex[2].w * (size_t)hm->tex[2].h * 4u);
+            hm->hub_dirty = 0;
         }
 
-        struct qnav_hud_panel lay[2];
-        memset(lay, 0, sizeof lay);
-        qnav_hud_layout_panels(lay, eased_open, cfg->ui_pos);
-        uint32_t vis0 = (hm->open_t > 0.005f) ? 1u : 0u;
-        uint32_t vis1 = (hm->open_t > 0.005f && cfg->show_prompts) ? 1u : 0u;
-
-        /* Write transforms (mvp+uv+cxform = 0x60 bytes) and visibility flag for both panels. */
-        (void)wr(hud_addr + offsetof(struct qnav_hud_blk, panels[0].mvp), lay[0].mvp, 0x60u);
-        (void)wr(hud_addr + offsetof(struct qnav_hud_blk, panels[0].visible), &vis0, 4u);
-        (void)wr(hud_addr + offsetof(struct qnav_hud_blk, panels[1].mvp), lay[1].mvp, 0x60u);
-        (void)wr(hud_addr + offsetof(struct qnav_hud_blk, panels[1].visible), &vis1, 4u);
+        float clamp_open = hm->open_t > 1.0f ? 1.0f : hm->open_t;
+        struct qnav_hud_quad quads[QNAV_HUD_QUAD_COUNT];
+        qnav_hud_layout_wheel(quads, hm->tex[0].tex_ui, hm->tex[1].tex_ui, hm->tex[2].tex_ui,
+                              clamp_open, hm->anim_angle, hm->snap_pulse, preset, cfg->ui_pos);
+        (void)wr(QNAV_GAME_BASE + QNAV_HUD_RVA + offsetof(struct qnav_hud_blk, quads),
+                 quads, sizeof quads);
     }
 
-    int animating = tab_anim || (hm->open_t > 0.005f && hm->open_t < 0.995f);
-    return animating;
+    return rot_anim || (hm->snap_pulse > 0.005f) ||
+           (hm->open_t > 0.005f && hm->open_t < 0.995f) ||
+           (fabsf(hm->open_vel) > 0.01f);
 }
 
 static int install_hooks(void) {
@@ -1512,6 +1632,8 @@ int main(void) {
     struct qnav_eval_ctx ectx = { 0, 0, 0, 0 };
     struct qnav_hud_mgr hm;
     memset(&hm, 0, sizeof hm);
+    struct qnav_gxt_mgr gm;
+    memset(&gm, 0, sizeof gm);
 
     for (;;) {
         if (poll_stop_request()) goto exit_clean;
@@ -1538,10 +1660,11 @@ int main(void) {
         }
 
         hud_init(&hm, &cfg);
+        gxt_init(&gm);
         poll_player_vehicle(&cfg, &ectx);
         update_dropoff_active(&cfg, &ectx);
         L("veh: init hash=0x%x class=%s ev=%d", (unsigned)g_last_model_hash, qnav_veh_class_name(ectx.veh_class), (int)ectx.veh_is_ev);
-        ps5_notice("HQ Quick Nav v" QNAV_VERSION, hm.ready ? "Native HUD Active — Hold D-Pad Down" : "Active — Hold D-Pad Down + L2/R2");
+        ps5_notice("HQ Quick Nav v" QNAV_VERSION, hm.ready ? "Wheel HUD + Native Prompts Active" : "Active — Hold D-Pad Down + L2/R2");
 
         int prev_open = 0;
         int prev_l2 = 0, prev_r2 = 0, prev_cross = 0, prev_tp = 0;
@@ -1557,6 +1680,7 @@ int main(void) {
                 set_ctrl_u32(offsetof(struct qnav_ctrl, pad_active), 0u);
                 hud_hide_now(&hm);
                 hud_set_enabled(0);
+                gxt_restore(&gm);
                 goto exit_clean;
             }
 
@@ -1570,8 +1694,7 @@ int main(void) {
                 }
                 if (load_or_create_cfg(&cfg, &cfg_mtime, 0)) {
                     if (hm.ready) hud_set_enabled(cfg.hud_enabled);
-                    hm.bar_dirty = 1;
-                    hm.prompt_dirty = 1;
+                    hm.hub_dirty = 1;
                     if (prev_open) {
                         apply_filter_to_game(preset, tier_idx, edge_arrows, &cfg, &ectx, &hm, 1, &selected_cnt, 0);
                     }
@@ -1600,10 +1723,12 @@ int main(void) {
                 continue;
             }
 
+            int down_down  = ((ctrl.raw_buttons & QNAV_BTN_DOWN) != 0);
             int l2_down    = ((ctrl.raw_buttons & QNAV_BTN_L2) != 0) || (ctrl.raw_l2 >= QNAV_TRIGGER_THRESH);
             int r2_down    = ((ctrl.raw_buttons & QNAV_BTN_R2) != 0) || (ctrl.raw_r2 >= QNAV_TRIGGER_THRESH);
             int cross_down = ((ctrl.raw_buttons & QNAV_BTN_CROSS) != 0);
             int tp_down    = ((ctrl.raw_buttons & QNAV_BTN_TOUCHPAD) != 0);
+            uint64_t t_loop = now_ms();
 
             if (is_open && !prev_open) {
                 if (qn_obj > 0x100000ULL) {
@@ -1622,7 +1747,7 @@ int main(void) {
                 set_ctrl_u32(offsetof(struct qnav_ctrl, mask_buttons), QNAV_BTN_MASK_IDLE);
                 apply_filter_to_game(preset, tier_idx, edge_arrows, &cfg, &ectx, &hm, 1, &selected_cnt, 0);
                 hud_on_tab_change(&hm, preset, 1);
-                last_refresh_ms = now_ms();
+                last_refresh_ms = t_loop;
                 L("qn: opened (preset=%d %s tier=%d edge=%d sel=%d veh=0x%x/%s ev=%d drop=%d)",
                   preset, QNAV_PRESETS[preset].name, tier_idx, edge_arrows, selected_cnt,
                   (unsigned)g_last_model_hash, qnav_veh_class_name(ectx.veh_class),
@@ -1638,37 +1763,42 @@ int main(void) {
                     preset = (preset + 1) % QNAV_PRESET_COUNT;
                     tier_idx = ps.tier[preset];
                     edge_arrows = ps.edge[preset];
+                    gxt_trigger_pulse(&gm, 1, t_loop);
                     changed = 1; tab_changed = 1;
                 } else if (l2_down && !prev_l2) {
                     preset = (preset + QNAV_PRESET_COUNT - 1) % QNAV_PRESET_COUNT;
                     tier_idx = ps.tier[preset];
                     edge_arrows = ps.edge[preset];
+                    gxt_trigger_pulse(&gm, 0, t_loop);
                     changed = 1; tab_changed = 1;
                 }
                 if (cross_down && !prev_cross && QNAV_PRESETS[preset].tier_count > 0) {
                     tier_idx = (tier_idx + 1) % (int)QNAV_PRESETS[preset].tier_count;
                     ps.tier[preset] = tier_idx;
                     save_state(&ps);
+                    gxt_trigger_pulse(&gm, 2, t_loop);
+                    hud_bump_pulse(&hm, 0.7f);
                     changed = 1;
                 }
                 if (tp_down && !prev_tp && !qnav_is_pure_vanilla(preset, tier_idx)) {
                     edge_arrows = edge_arrows ? 0 : 1;
                     ps.edge[preset] = edge_arrows;
                     save_state(&ps);
+                    gxt_trigger_pulse(&gm, 3, t_loop);
+                    hud_bump_pulse(&hm, 0.65f);
                     changed = 1;
                 }
 
-                uint64_t t = now_ms();
                 if (changed) {
                     apply_filter_to_game(preset, tier_idx, edge_arrows, &cfg, &ectx, &hm, 1, &selected_cnt, 1);
                     if (tab_changed) hud_on_tab_change(&hm, preset, 0);
-                    else { hm.bar_dirty = 1; hm.prompt_dirty = 1; }
-                    last_refresh_ms = t;
+                    else hm.hub_dirty = 1;
+                    last_refresh_ms = t_loop;
                     L("qn: changed preset=%d (%s) tier=%d edge=%d sel=%d",
                       preset, QNAV_PRESETS[preset].name, tier_idx, edge_arrows, selected_cnt);
-                } else if (!qnav_is_pure_vanilla(preset, tier_idx) && (t - last_refresh_ms >= 150ULL)) {
+                } else if (!qnav_is_pure_vanilla(preset, tier_idx) && (t_loop - last_refresh_ms >= 150ULL)) {
                     apply_filter_to_game(preset, tier_idx, edge_arrows, &cfg, &ectx, &hm, 1, &selected_cnt, 0);
-                    last_refresh_ms = t;
+                    last_refresh_ms = t_loop;
                 }
 
                 prev_l2 = l2_down;
@@ -1677,6 +1807,9 @@ int main(void) {
                 prev_tp = tp_down;
             }
             prev_open = is_open;
+
+            /* Pre-arm native GXT2 prompts on D-Pad Down press; restore immediately on release. */
+            gxt_update(&gm, (is_open || down_down), preset, tier_idx, edge_arrows, &cfg, t_loop);
 
             int animating = hud_tick(&hm, is_open, preset, tier_idx, edge_arrows, selected_cnt, &cfg, &ectx);
 
@@ -1689,7 +1822,7 @@ int main(void) {
                           g_last_model_hash, &ectx,
                           ctrl.pad_calls, ctrl.foreach_calls, ctrl.shown_calls, ctrl.hidden_calls,
                           hm.ready, hdp, hm.grc_fmt, "ok");
-            usleep((is_open || animating) ? 16000 : 25000);
+            usleep((is_open || animating) ? 8000 : 25000);
         }
     }
 

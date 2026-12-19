@@ -209,14 +209,11 @@ static void test_hud_and_render_hook(uint8_t *mem) {
 
     hud->target_hal = (uint64_t)(uintptr_t)fake_hal;
     hud->ui_enabled = 1;
-    hud->panels[0].tex_ui = (uint64_t)(uintptr_t)g_mock_tex_obj;
-    hud->panels[0].grc = 0x87654321ULL;
-    hud->panels[0].visible = 1;
-    hud->panels[0].cxform_mul[0] = 0.75f;
-    hud->panels[1].tex_ui = (uint64_t)(uintptr_t)g_mock_tex_obj;
-    hud->panels[1].grc = 0x87654321ULL;
-    hud->panels[1].visible = 1;
-    hud->panels[1].cxform_mul[0] = 0.75f;
+    for (uint32_t q = 0; q < QNAV_HUD_QUAD_COUNT; q++) {
+        hud->quads[q].tex_ui = (uint64_t)(uintptr_t)g_mock_tex_obj;
+        hud->quads[q].visible = 1;
+        hud->quads[q].cxform_mul[0] = 0.75f;
+    }
 
     typedef void (*render_fn)(void *);
     render_fn rh_fn = (render_fn)(uintptr_t)ren_cave;
@@ -236,29 +233,29 @@ static void test_hud_and_render_hook(uint8_t *mem) {
     rh_fn(fake_hal);
     assert(g_hal_flush_calls == 2 && hud->quads_drawn == 0 && hud->render_calls == 0 && g_draw_calls == 0);
 
-    /* Restore quadVB: first valid render pass calls fn_hal_flush FIRST, then draws both panels */
+    /* Restore quadVB: first valid render pass calls fn_hal_flush FIRST, then draws all 9 quads */
     dummy_vb = 0x12345678ULL;
     memcpy(fake_hal + 0x9DC8, &dummy_vb, 8);
     g_hal_flush_calls = 0;
     g_hal_flush_before_draw = 0;
     rh_fn(fake_hal);
     assert(g_hal_flush_calls == 1 && g_hal_flush_before_draw == 1);
-    assert(g_draw_calls == 2 && g_blend_calls == 2 && g_raster_calls == 2);
-    assert(g_shader_calls == 2 && g_uniform_calls == 4 && g_mvp_calls == 2 && g_vb_calls == 2 && g_flush_calls == 2);
-    assert(hud->quads_drawn == 2 && hud->last_rt_w == 1920 && hud->last_rt_h == 1080);
+    assert(g_draw_calls == 9 && g_blend_calls == 9 && g_raster_calls == 9);
+    assert(g_shader_calls == 9 && g_uniform_calls == 18 && g_mvp_calls == 9 && g_vb_calls == 9 && g_flush_calls == 9);
+    assert(hud->quads_drawn == 9 && hud->last_rt_w == 1920 && hud->last_rt_h == 1080);
     assert(g_last_mul == 0.75f);
     assert(fake_hal[0x12A8] == 1); /* init guard ran */
 
     /* Second call on SAME game_frame_id MUST NOT double-draw */
     rh_fn(fake_hal);
     assert(g_hal_flush_calls == 2);
-    assert(g_draw_calls == 2);
+    assert(g_draw_calls == 9);
 
     /* Advance game_frame_id -> draws again! */
     hud->game_frame_id++;
     rh_fn(fake_hal);
     assert(g_hal_flush_calls == 3);
-    assert(g_draw_calls == 4);
+    assert(g_draw_calls == 18);
 
     /* Small render target (<1280x720) -> skipped cleanly */
     rw = 512; rh = 512;
@@ -266,7 +263,7 @@ static void test_hud_and_render_hook(uint8_t *mem) {
     memcpy(fake_tex + 0x3A, &rh, 2);
     hud->game_frame_id++;
     rh_fn(fake_hal);
-    assert(g_hal_flush_calls == 4 && g_draw_calls == 4);
+    assert(g_hal_flush_calls == 4 && g_draw_calls == 18);
 
     free(fake_hal);
     free(fake_ctx);

@@ -12,11 +12,41 @@
 #define QNAV_CTRL_RVA           0xE7C7800ULL
 #define QNAV_BITSET_RVA         0xE7C7900ULL
 #define QNAV_BITSET_BYTES       416u
-#define QNAV_PROMPT_CYCLE_RVA   0xE7C7AC0ULL
+#define QNAV_HUD_RVA            0xE7C7AC0ULL
+#define QNAV_HUD_MAX_BYTES      0x540u
 #define QNAV_PROMPT_CAP         256u
 
 #define QNAV_CTRL_MAGIC         0x56414E51u /* "QNAV" */
 #define QNAV_CTRL_ABI_VER       3u
+#define QNAV_HUD_MAGIC          0x44554851u /* "QHUD" */
+#define QNAV_HUD_ABI_VER        1u
+
+#define QNAV_HUD_PANEL_COUNT    2u
+#define QNAV_HUD_BAR_W          1024u
+#define QNAV_HUD_BAR_H          128u
+#define QNAV_HUD_PROMPT_W       1024u
+#define QNAV_HUD_PROMPT_H       64u
+
+/* Verified GTA VI PPSA38500 01.002.001 Scaleform HAL & GPU draw addresses */
+#define QNAV_HAL_A_RVA          0xAF8D9F0ULL
+#define QNAV_HAL_B_RVA          0xAF8D9F8ULL
+#define QNAV_HAL_VT_RVA         0xA3E60E0ULL
+#define QNAV_TM_VT_RVA          0xA3E59A8ULL
+#define QNAV_TEX_VT_RVA         0xA3E5C50ULL
+
+#define QNAV_ENDSCENE_CALL_ADDR 0x00913576ULL
+#define QNAV_ENDSCENE_CALL_RVA  (QNAV_ENDSCENE_CALL_ADDR - QNAV_GAME_BASE)
+#define QNAV_FN_ENDSCENE_INNER  0x00911EA0ULL
+#define QNAV_FN_RAWIMAGE_CREATE 0x092E1900ULL
+#define QNAV_FN_TM_CREATE_TEX   0x092F1290ULL
+#define QNAV_FN_APPLY_BLEND     0x090F7DA0ULL
+#define QNAV_FN_APPLY_RASTER    0x090F7DF0ULL
+#define QNAV_FN_SET_SHADER      0x01E238B0ULL
+#define QNAV_FN_SET_UNIFORM     0x01E1F600ULL
+#define QNAV_FN_SET_MVP_TEX     0x091086D0ULL
+#define QNAV_FN_SET_QUAD_VB     0x090F7E40ULL
+#define QNAV_FN_DRAW_PRIM       0x01E1F3F0ULL
+#define QNAV_FN_CACHE_FLUSH     0x01E1F4E0ULL
 
 #define QNAV_CAT_MARKED_DEST    0xE2C1401Bu
 #define QNAV_CAT_WAYPOINT       0xD7CB96B5u
@@ -97,7 +127,8 @@ struct qnav_ctrl {
     uint32_t pad74;            /* +0x74 */
     uint64_t saved_filter_ptr; /* +0x78: original ctx->filter_ptr saved during ForEachBlip */
     struct qnav_filter_set allow_all_filter; /* +0x80..0x97 */
-    uint8_t  reserved98[0x68]; /* +0x98..0xFF */
+    uint64_t hud_addr;         /* +0x98: pointer to struct qnav_hud_blk (0 = disabled) */
+    uint8_t  reservedA0[0x60]; /* +0xA0..0xFF */
     uint8_t  allowed_bitset[QNAV_BITSET_BYTES]; /* +0x100..0x29F */
 };
 
@@ -125,13 +156,127 @@ _Static_assert(offsetof(struct qnav_ctrl, qn_state_addr)    == 0x68, "qn_state_a
 _Static_assert(offsetof(struct qnav_ctrl, overlay_vanilla)  == 0x70, "overlay_vanilla");
 _Static_assert(offsetof(struct qnav_ctrl, saved_filter_ptr) == 0x78, "saved_filter_ptr");
 _Static_assert(offsetof(struct qnav_ctrl, allow_all_filter) == 0x80, "allow_all_filter");
+_Static_assert(offsetof(struct qnav_ctrl, hud_addr)         == 0x98, "hud_addr");
 _Static_assert(offsetof(struct qnav_ctrl, allowed_bitset)   == 0x100, "allowed_bitset");
 _Static_assert(offsetof(struct qnav_filter_set, is_blacklist) == 0x10, "is_blacklist");
+
+/* 32-byte aligned GPU quad panel (0xA0 bytes each). */
+struct qnav_hud_panel {
+    float    mvp[8];        /* +0x00: [sx, 0, 0, tx, 0, sy, 0, ty] */
+    float    uv[8];         /* +0x20: [1, 0, 0, 0, 0, 1, 0, 0] */
+    float    cxform_mul[4]; /* +0x40: premultiplied [a, a, a, a] */
+    float    cxform_add[4]; /* +0x50: [0, 0, 0, 0] */
+    uint64_t tex_ui;        /* +0x60: Scaleform UI texture ptr */
+    uint64_t grc;           /* +0x68: grcTexture ptr */
+    uint64_t img;           /* +0x70: RawImage ptr */
+    uint64_t px_mem;        /* +0x78: linear RGBA8 GPU pixel memory */
+    uint32_t w;             /* +0x80 */
+    uint32_t h;             /* +0x84 */
+    uint32_t visible;       /* +0x88 */
+    uint32_t pinned;        /* +0x8C */
+    uint32_t reserved[4];   /* +0x90..0x9F */
+};
+
+/* Shared HUD render & texture-creation IPC block (0xE7C7AC0..0xE7C7CDF). */
+struct qnav_hud_blk {
+    uint32_t magic;              /* +0x00 */
+    uint32_t version;            /* +0x04 */
+    uint32_t ui_enabled;         /* +0x08 */
+    uint32_t tex_req;            /* +0x0C: 1=create RawImage, 3=create Texture */
+    uint32_t tex_done;           /* +0x10: 1=img ready, 3=tex ready, 4=err */
+    uint32_t tex_w;              /* +0x14 */
+    uint32_t tex_h;              /* +0x18 */
+    uint32_t pad0;               /* +0x1C */
+    uint64_t tex_img;            /* +0x20 */
+    uint64_t tex_tm;             /* +0x28 */
+    uint64_t tex_pthread_create; /* +0x30 */
+    uint64_t tex_ui;             /* +0x38 */
+    uint64_t render_cave_rva;    /* +0x40 */
+    uint64_t target_hal;         /* +0x48: 0 = any HAL */
+
+    /* Callable engine pointers (mockable in host hooks_test.c) */
+    uint64_t fn_rawimage_create; /* +0x50 */
+    uint64_t fn_tm_create_tex;   /* +0x58 */
+    uint64_t fn_endscene_inner;  /* +0x60 */
+    uint64_t fn_apply_blend;     /* +0x68 */
+    uint64_t fn_apply_raster;    /* +0x70 */
+    uint64_t fn_set_shader;      /* +0x78 */
+    uint64_t fn_set_uniform;     /* +0x80 */
+    uint64_t fn_set_mvp_tex;     /* +0x88 */
+    uint64_t fn_set_quad_vb;     /* +0x90 */
+    uint64_t fn_draw_prim;       /* +0x98 */
+    uint64_t fn_cache_flush;     /* +0xA0 */
+
+    /* Frame dedupe & diagnostics */
+    uint32_t game_frame_id;      /* +0xA8 */
+    uint32_t drawn_frame_id;     /* +0xAC */
+    uint32_t passes_frame_id;    /* +0xB0 */
+    uint32_t passes_this_frame;  /* +0xB4 */
+    uint32_t passes_per_frame;   /* +0xB8 */
+    uint32_t render_calls;       /* +0xBC */
+    uint32_t quads_drawn;        /* +0xC0 */
+    uint32_t last_rt_w;          /* +0xC4 */
+    uint32_t last_rt_h;          /* +0xC8 */
+    uint32_t pad_cc;             /* +0xCC */
+    uint64_t last_hal;           /* +0xD0 */
+    uint64_t pad_d8;             /* +0xD8 */
+
+    struct qnav_hud_panel panels[QNAV_HUD_PANEL_COUNT]; /* +0xE0..0x21F */
+};
+
+_Static_assert(sizeof(struct qnav_hud_panel) == 0xA0, "qnav_hud_panel size");
+_Static_assert(offsetof(struct qnav_hud_panel, mvp)        == 0x00, "panel.mvp");
+_Static_assert(offsetof(struct qnav_hud_panel, uv)         == 0x20, "panel.uv");
+_Static_assert(offsetof(struct qnav_hud_panel, cxform_mul) == 0x40, "panel.cxform_mul");
+_Static_assert(offsetof(struct qnav_hud_panel, cxform_add) == 0x50, "panel.cxform_add");
+_Static_assert(offsetof(struct qnav_hud_panel, tex_ui)     == 0x60, "panel.tex_ui");
+_Static_assert(offsetof(struct qnav_hud_panel, visible)    == 0x88, "panel.visible");
+
+_Static_assert(offsetof(struct qnav_hud_blk, magic)              == 0x00, "hud.magic");
+_Static_assert(offsetof(struct qnav_hud_blk, ui_enabled)         == 0x08, "hud.ui_enabled");
+_Static_assert(offsetof(struct qnav_hud_blk, tex_req)            == 0x0C, "hud.tex_req");
+_Static_assert(offsetof(struct qnav_hud_blk, tex_done)           == 0x10, "hud.tex_done");
+_Static_assert(offsetof(struct qnav_hud_blk, tex_w)              == 0x14, "hud.tex_w");
+_Static_assert(offsetof(struct qnav_hud_blk, tex_h)              == 0x18, "hud.tex_h");
+_Static_assert(offsetof(struct qnav_hud_blk, tex_img)            == 0x20, "hud.tex_img");
+_Static_assert(offsetof(struct qnav_hud_blk, tex_tm)             == 0x28, "hud.tex_tm");
+_Static_assert(offsetof(struct qnav_hud_blk, tex_pthread_create) == 0x30, "hud.tex_pthread_create");
+_Static_assert(offsetof(struct qnav_hud_blk, tex_ui)             == 0x38, "hud.tex_ui");
+_Static_assert(offsetof(struct qnav_hud_blk, render_cave_rva)    == 0x40, "hud.render_cave_rva");
+_Static_assert(offsetof(struct qnav_hud_blk, target_hal)         == 0x48, "hud.target_hal");
+_Static_assert(offsetof(struct qnav_hud_blk, fn_rawimage_create) == 0x50, "hud.fn_rawimage_create");
+_Static_assert(offsetof(struct qnav_hud_blk, fn_tm_create_tex)   == 0x58, "hud.fn_tm_create_tex");
+_Static_assert(offsetof(struct qnav_hud_blk, fn_endscene_inner)  == 0x60, "hud.fn_endscene_inner");
+_Static_assert(offsetof(struct qnav_hud_blk, fn_apply_blend)     == 0x68, "hud.fn_apply_blend");
+_Static_assert(offsetof(struct qnav_hud_blk, fn_apply_raster)    == 0x70, "hud.fn_apply_raster");
+_Static_assert(offsetof(struct qnav_hud_blk, fn_set_shader)      == 0x78, "hud.fn_set_shader");
+_Static_assert(offsetof(struct qnav_hud_blk, fn_set_uniform)     == 0x80, "hud.fn_set_uniform");
+_Static_assert(offsetof(struct qnav_hud_blk, fn_set_mvp_tex)     == 0x88, "hud.fn_set_mvp_tex");
+_Static_assert(offsetof(struct qnav_hud_blk, fn_set_quad_vb)     == 0x90, "hud.fn_set_quad_vb");
+_Static_assert(offsetof(struct qnav_hud_blk, fn_draw_prim)       == 0x98, "hud.fn_draw_prim");
+_Static_assert(offsetof(struct qnav_hud_blk, fn_cache_flush)     == 0xA0, "hud.fn_cache_flush");
+_Static_assert(offsetof(struct qnav_hud_blk, game_frame_id)      == 0xA8, "hud.game_frame_id");
+_Static_assert(offsetof(struct qnav_hud_blk, drawn_frame_id)     == 0xAC, "hud.drawn_frame_id");
+_Static_assert(offsetof(struct qnav_hud_blk, passes_frame_id)    == 0xB0, "hud.passes_frame_id");
+_Static_assert(offsetof(struct qnav_hud_blk, passes_this_frame)  == 0xB4, "hud.passes_this_frame");
+_Static_assert(offsetof(struct qnav_hud_blk, passes_per_frame)   == 0xB8, "hud.passes_per_frame");
+_Static_assert(offsetof(struct qnav_hud_blk, render_calls)       == 0xBC, "hud.render_calls");
+_Static_assert(offsetof(struct qnav_hud_blk, quads_drawn)        == 0xC0, "hud.quads_drawn");
+_Static_assert(offsetof(struct qnav_hud_blk, last_rt_w)          == 0xC4, "hud.last_rt_w");
+_Static_assert(offsetof(struct qnav_hud_blk, last_rt_h)          == 0xC8, "hud.last_rt_h");
+_Static_assert(offsetof(struct qnav_hud_blk, last_hal)           == 0xD0, "hud.last_hal");
+_Static_assert(offsetof(struct qnav_hud_blk, panels)             == 0xE0, "hud.panels");
+_Static_assert(sizeof(struct qnav_hud_blk) <= QNAV_HUD_MAX_BYTES, "hud block fits in .bss tail");
 
 /* Config rule tokens (used inside /data/hq_quick_nav/config.txt). */
 #define QNAV_MAX_RULES          24
 #define QNAV_MAX_MODEL_OVR      32
-#define QNAV_CONFIG_VER         4
+#define QNAV_CONFIG_VER         5
+
+enum qnav_ui_pos {
+    QNAV_UI_POS_TOP_RIGHT = 0,
+    QNAV_UI_POS_TOP_LEFT  = 1
+};
 
 enum qnav_rule_kind {
     QNAV_RULE_GROUP = 0,
@@ -189,6 +334,8 @@ struct qnav_cfg {
     int32_t auto_nearby_radius_m;
     int32_t veh_dropoff_window_min;
     int32_t show_prompts;
+    int32_t hud_enabled;
+    int32_t ui_pos;
     int32_t toast;
 
     struct qnav_rule_list quick_main_inc;
@@ -389,7 +536,9 @@ static inline void qnav_cfg_defaults(struct qnav_cfg *c) {
     c->auto_nearby_radius_m   = 300;
     c->veh_dropoff_window_min = 40;
     c->show_prompts           = 1;
-    c->toast                  = 1;
+    c->hud_enabled            = 1;
+    c->ui_pos                 = QNAV_UI_POS_TOP_RIGHT;
+    c->toast                  = 0;
 
     qnav_rule_list_add_group(&c->quick_main_inc, QNAV_GRP_MAIN_ICONS);
     qnav_rule_list_add_group(&c->quick_inc, QNAV_GRP_GAS);
@@ -480,6 +629,13 @@ static inline void qnav_cfg_parse(struct qnav_cfg *c, const char *text) {
                     c->veh_dropoff_window_min = qnav_clamp_i32((int32_t)strtol(val, NULL, 10), 1, 240);
                 } else if (strcmp(k, "show_prompts") == 0) {
                     c->show_prompts = strtol(val, NULL, 10) ? 1 : 0;
+                } else if (strcmp(k, "hud") == 0) {
+                    c->hud_enabled = strtol(val, NULL, 10) ? 1 : 0;
+                } else if (strcmp(k, "ui_pos") == 0) {
+                    if (strncmp(val, "top_left", 8) == 0 || strcmp(val, "1\r") == 0 || val[0] == '1')
+                        c->ui_pos = QNAV_UI_POS_TOP_LEFT;
+                    else
+                        c->ui_pos = QNAV_UI_POS_TOP_RIGHT;
                 } else if (strcmp(k, "toast") == 0) {
                     c->toast = strtol(val, NULL, 10) ? 1 : 0;
                 } else if (strcmp(k, "quick_main_inc") == 0) {
@@ -555,7 +711,7 @@ static inline int qnav_cfg_format(char *out, size_t cap, const struct qnav_cfg *
     qnav_u32_list_format(c->gas_models, c->gas_model_cnt, gas_m, sizeof gas_m);
 
     return snprintf(out, cap,
-        "# HQ Quick Nav v0.4.1 configuration (auto-reloads on save)\n"
+        "# HQ Quick Nav v0.5.0 configuration (auto-reloads on save)\n"
         "# Rule tokens: main_icons,map_markers,gas,ev,atm,gym,pay_n_spray,mod_shop,\n"
         "#   specialty_mod,car_wash,transit,rental,food,style,guns,exploration,\n"
         "#   activities,pawn,jewelry,smash_grab,illegal_ops,rob_purple,rob_purple_veh,\n"
@@ -567,6 +723,8 @@ static inline int qnav_cfg_format(char *out, size_t cap, const struct qnav_cfg *
         "auto_nearby_radius_m=%d\n"
         "veh_dropoff_window_min=%d\n"
         "show_prompts=%d\n"
+        "hud=%d\n"
+        "ui_pos=%s\n"
         "toast=%d\n"
         "\n"
         "# Tab 0: Quick + Vanilla (X cycles Quick <-> Vanilla)\n"
@@ -606,6 +764,8 @@ static inline int qnav_cfg_format(char *out, size_t cap, const struct qnav_cfg *
         (int)c->auto_nearby_radius_m,
         (int)c->veh_dropoff_window_min,
         (int)c->show_prompts,
+        (int)c->hud_enabled,
+        (c->ui_pos == QNAV_UI_POS_TOP_LEFT) ? "top_left" : "top_right",
         (int)c->toast,
         q_main, q_inc, q_exc,
         a_cl, a_nb, a_exc,

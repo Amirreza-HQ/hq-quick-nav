@@ -26,6 +26,7 @@
 /* Verified GTA VI blip style hashes */
 #define QNAV_STYLE_GAS            0x6A226E4Eu
 #define QNAV_STYLE_EV             0x9E25E68Du
+#define QNAV_STYLE_EV_2           0x23A38653u
 #define QNAV_STYLE_ATM            0xB3A91E6Du
 #define QNAV_STYLE_GYM            0x7AE756E4u
 #define QNAV_STYLE_PAY_N_SPRAY    0x40523E2Eu
@@ -191,7 +192,7 @@ static inline int qnav_blip_matches_group(const struct qnav_blip_info *b, uint32
         case QNAV_GRP_GAS:
             return s == QNAV_STYLE_GAS || qnav_blip_has_tag(b, QNAV_TAG_GAS);
         case QNAV_GRP_EV:
-            return s == QNAV_STYLE_EV;
+            return s == QNAV_STYLE_EV || s == QNAV_STYLE_EV_2;
         case QNAV_GRP_ATM:
             return s == QNAV_STYLE_ATM || qnav_blip_has_tag(b, QNAV_TAG_ATM);
         case QNAV_GRP_GYM:
@@ -231,6 +232,7 @@ static inline int qnav_blip_matches_group(const struct qnav_blip_info *b, uint32
             if (c == QNAV_CAT_MISC) {
                 return s != QNAV_STYLE_ATM &&
                        s != QNAV_STYLE_EV &&
+                       s != QNAV_STYLE_EV_2 &&
                        s != QNAV_STYLE_STREET_FOOD_1 &&
                        s != QNAV_STYLE_STREET_FOOD_2;
             }

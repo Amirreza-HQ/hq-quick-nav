@@ -22,6 +22,16 @@ jobs:
       - name: Run unit and hook tests
         run: make HOSTCC=clang-18 test
 
+      - name: Render HUD preview PNGs
+        run: make HOSTCC=clang-18 preview
+
+      - name: Upload HUD previews
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: hq-quick-nav-hud-previews
+          path: build/preview/*.png
+
       - name: Download PS5 Payload SDK
         run: |
           SDK_DIR="$RUNNER_TEMP/ps5-payload-sdk"

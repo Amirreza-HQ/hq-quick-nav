@@ -130,16 +130,17 @@ def format_header(text: bytes, rels, prefix: str) -> str:
 
 def main():
     if len(sys.argv) < 3:
-        raise SystemExit(f"Usage: {sys.argv[0]} <input.o> <output.h> [PREFIX]")
+        raise SystemExit(f"Usage: {sys.argv[0]} <input.o> <output.h> [PREFIX] [SYMBOL]")
     in_path, out_path = sys.argv[1], sys.argv[2]
     prefix = sys.argv[3] if len(sys.argv) >= 4 else "PAD_HOOK"
+    expect_sym = sys.argv[4] if len(sys.argv) >= 5 else "g_qnav_ctrl_sym"
     with open(in_path, "rb") as f:
         raw = f.read()
-    text, rels = parse_elf64_cave(raw)
+    text, rels = parse_elf64_cave(raw, expect_sym=expect_sym)
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     with open(out_path, "w", encoding="utf-8", newline="\n") as f:
         f.write(format_header(text, rels, prefix))
-    print(f"gen_cave: {out_path} ({prefix}: {len(text)} bytes, {len(rels)} relocs)")
+    print(f"gen_cave: {out_path} ({prefix}: {len(text)} bytes, {len(rels)} relocs, sym={expect_sym})")
 
 
 if __name__ == "__main__":

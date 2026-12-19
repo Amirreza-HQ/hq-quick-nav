@@ -21,24 +21,30 @@ static struct qnav_blip_info mk(uint32_t idx, uint32_t cat, uint32_t style, floa
 }
 
 int main(void) {
-    /* 1) Config v4 defaults, custom parse, format round-trip */
+    /* 1) Config v5 defaults, custom parse, format round-trip */
     struct qnav_cfg cfg;
     qnav_cfg_defaults(&cfg);
-    assert(cfg.config_version == 4);
+    assert(cfg.config_version == 5);
     assert(cfg.default_tab == 0);
     assert(cfg.always_reset_tab == 1);
     assert(cfg.tier_counts[0] == 6 && cfg.tier_counts[1] == 10 && cfg.tier_counts[2] == 15);
     assert(cfg.auto_nearby_radius_m == 300);
     assert(cfg.veh_dropoff_window_min == 40);
+    assert(cfg.hud_enabled == 1);
+    assert(cfg.ui_pos == QNAV_UI_POS_TOP_RIGHT);
+    assert(cfg.toast == 0);
     assert(cfg.quick_main_inc.cnt == 1 && cfg.quick_main_inc.items[0].val == QNAV_GRP_MAIN_ICONS);
 
     qnav_cfg_parse(&cfg,
-        "config_version=4\n"
+        "config_version=5\n"
         "default_tab=1\n"
         "always_reset_tab=0\n"
         "tier_counts=4,8,12\n"
         "auto_nearby_radius_m=450\n"
         "veh_dropoff_window_min=25\n"
+        "hud=1\n"
+        "ui_pos=top_left\n"
+        "toast=0\n"
         "quick_main_inc=main_icons\n"
         "quick_inc=gas,ev,atm,style:0x12345678\n"
         "util_exc=gas,tag:0xDEADBEEF\n"
@@ -49,6 +55,9 @@ int main(void) {
     assert(cfg.tier_counts[0] == 4 && cfg.tier_counts[1] == 8 && cfg.tier_counts[2] == 12);
     assert(cfg.auto_nearby_radius_m == 450);
     assert(cfg.veh_dropoff_window_min == 25);
+    assert(cfg.hud_enabled == 1);
+    assert(cfg.ui_pos == QNAV_UI_POS_TOP_LEFT);
+    assert(cfg.toast == 0);
     assert(cfg.quick_inc.cnt == 4);
     assert(cfg.quick_inc.items[3].kind == QNAV_RULE_STYLE && cfg.quick_inc.items[3].val == 0x12345678u);
     assert(cfg.util_exc.cnt == 2);
@@ -59,7 +68,9 @@ int main(void) {
     char fmt[4096];
     int fn = qnav_cfg_format(fmt, sizeof fmt, &cfg);
     assert(fn > 100 && fn < (int)sizeof fmt);
-    assert(strstr(fmt, "config_version=4") != NULL);
+    assert(strstr(fmt, "config_version=5") != NULL);
+    assert(strstr(fmt, "hud=1") != NULL);
+    assert(strstr(fmt, "ui_pos=top_left") != NULL);
     assert(strstr(fmt, "always_reset_tab=0") != NULL);
     assert(strstr(fmt, "quick_main_inc=main_icons") != NULL);
     assert(strstr(fmt, "tier_counts=4,8,12") != NULL);
@@ -95,33 +106,38 @@ int main(void) {
         mk(10, QNAV_CAT_GAS_FOOD,     QNAV_STYLE_GAS,  50.0f, QNAV_TAG_GAS, 0),
         mk(11, QNAV_CAT_GAS_FOOD,     QNAV_STYLE_GAS, 250.0f, QNAV_TAG_GAS, 0),
         mk(12, QNAV_CAT_MISC,         QNAV_STYLE_EV,   90.0f, 0, 0),
+        mk(13, QNAV_CAT_MISC,         QNAV_STYLE_EV_2, 70.0f, 0, 0),
         mk(14, QNAV_CAT_MISC,         QNAV_STYLE_ATM, 120.0f, QNAV_TAG_ATM, 0),
         mk(16, QNAV_CAT_ACTIVITIES,   QNAV_STYLE_GYM, 800.0f, 0, 0),
     };
     ctx = (struct qnav_eval_ctx){ QNAV_VCLS_MUSCLE, 0, 0, 0 };
-    int n = qnav_build_bitset(quick_items, 14, QNAV_PRESET_QUICK_VANILLA, QNAV_QT_QUICK, &cfg, &ctx, bs);
+    int n = qnav_build_bitset(quick_items, 15, QNAV_PRESET_QUICK_VANILLA, QNAV_QT_QUICK, &cfg, &ctx, bs);
     assert(n == 7); /* 4 main_icons (no custom map marker) + Gas(10) + ATM(14) + Gym(16) */
     assert(bit_is_set(bs, 1) && bit_is_set(bs, 2) && bit_is_set(bs, 3) && bit_is_set(bs, 4));
     assert(!bit_is_set(bs, 5)); /* custom map marker OFF by default */
     assert(bit_is_set(bs, 10) && bit_is_set(bs, 14) && bit_is_set(bs, 16));
     assert(!bit_is_set(bs, 6) && !bit_is_set(bs, 7) && !bit_is_set(bs, 8) && !bit_is_set(bs, 9));
-    assert(!bit_is_set(bs, 11) && !bit_is_set(bs, 12));
+    assert(!bit_is_set(bs, 11) && !bit_is_set(bs, 12) && !bit_is_set(bs, 13));
 
     /* Opting in via quick_main_inc=main_icons,map_markers includes custom map markers */
     struct qnav_cfg cfg_mk;
-    qnav_cfg_parse(&cfg_mk, "config_version=4\nquick_main_inc=main_icons,map_markers\n");
-    n = qnav_build_bitset(quick_items, 14, QNAV_PRESET_QUICK_VANILLA, QNAV_QT_QUICK, &cfg_mk, &ctx, bs);
+    qnav_cfg_parse(&cfg_mk, "config_version=5\nquick_main_inc=main_icons,map_markers\n");
+    n = qnav_build_bitset(quick_items, 15, QNAV_PRESET_QUICK_VANILLA, QNAV_QT_QUICK, &cfg_mk, &ctx, bs);
     assert(n == 8 && bit_is_set(bs, 5));
 
-    /* EV switches Gas -> EV Charger */
+    /* EV switches Gas -> closest EV Charger (including second style 0x23A38653u!) */
     ctx = (struct qnav_eval_ctx){ QNAV_VCLS_SEDAN, 1, 0, 0 };
-    n = qnav_build_bitset(quick_items, 14, QNAV_PRESET_QUICK_VANILLA, QNAV_QT_QUICK, &cfg, &ctx, bs);
-    assert(n == 7 && bit_is_set(bs, 12) && !bit_is_set(bs, 10));
+    n = qnav_build_bitset(quick_items, 15, QNAV_PRESET_QUICK_VANILLA, QNAV_QT_QUICK, &cfg, &ctx, bs);
+    assert(n == 7 && bit_is_set(bs, 13) && !bit_is_set(bs, 12) && !bit_is_set(bs, 10));
+
+    /* Second EV Charger style is excluded from Exploration */
+    n = qnav_build_bitset(quick_items, 15, QNAV_PRESET_EXPLORATION, 0, &cfg, &ctx, bs);
+    assert(!bit_is_set(bs, 12) && !bit_is_set(bs, 13));
 
     /* Tab 0 Tier 1 (Vanilla): pure vanilla */
     assert(qnav_is_pure_vanilla(QNAV_PRESET_QUICK_VANILLA, QNAV_QT_VANILLA) == 1);
     assert(qnav_is_pure_vanilla(QNAV_PRESET_QUICK_VANILLA, QNAV_QT_QUICK) == 0);
-    n = qnav_build_bitset(quick_items, 14, QNAV_PRESET_QUICK_VANILLA, QNAV_QT_VANILLA, &cfg, &ctx, bs);
+    n = qnav_build_bitset(quick_items, 15, QNAV_PRESET_QUICK_VANILLA, QNAV_QT_VANILLA, &cfg, &ctx, bs);
     assert(n == 0);
 
     /* 4) Auto & Transit: live blue specialty tag 0x392D5F64 beats Special Edition 0x3C845A55! */

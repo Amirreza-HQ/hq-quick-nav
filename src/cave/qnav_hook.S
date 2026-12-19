@@ -1,6 +1,7 @@
-/* x86-64 System V hooks for 3D Quick Nav (layer 0xC06E0B70):
+/* x86-64 System V hooks for 3D Quick Nav (layer 0xC06E0B70) + HUD texture IPC:
  *   qnav_foreach_hook(rdi=blip_mgr, rsi=ctx, rdx=orig_cb, ecx=layer_hash)
  *   qnav_blip_cb(rdi=ctx, rsi=blip)
+ *   qnav_tex_thread(rdi=hud_blk)
  *
  * Must be assembled with -fno-pic -fno-pie so g_qnav_ctrl_sym generates
  * R_X86_64_PC32 relocations patched at load time by cave_find.h.
@@ -15,6 +16,18 @@ qnav_foreach_hook:
     leaq  g_qnav_ctrl_sym(%rip), %r13
     incq  0x40(%r13)                /* foreach_calls++ */
 
+    /* HUD frame counter + rare cold-path texture creation (runs 4x per session). */
+    movq  0x98(%r13), %r12          /* ctrl->hud_addr */
+    testq %r12, %r12
+    jz    .Lno_hud
+    cmpl  $0x44554851, 0x00(%r12)   /* hud->magic == "QHUD"? */
+    jne   .Lno_hud
+    lock incl 0xA8(%r12)            /* hud->game_frame_id++ */
+    cmpl  $0, 0x0C(%r12)            /* hud->tex_req != 0? */
+    je    .Lno_hud
+    callq qnav_hud_tex_cold
+
+.Lno_hud:
     cmpl  $0xC06E0B70, %ecx
     jne   .Lpass
     cmpl  $0, 0x08(%r13)            /* filter_active == 0? */
@@ -45,6 +58,122 @@ qnav_foreach_hook:
     callq *0x10(%r13)
     popq  %r13
     popq  %r12
+    popq  %rbx
+    retq
+
+    /* Cold path: called with %r12 = hud_blk and %rsp 0 mod 16.
+     * Preserves all caller-saved GPRs and xmm0..xmm7. */
+    .p2align 4
+qnav_hud_tex_cold:
+    pushq %rax
+    pushq %rdi
+    pushq %rsi
+    pushq %rdx
+    pushq %rcx
+    pushq %r8
+    pushq %r9
+    subq  $144, %rsp                /* 7 pushes (56) + ret (8) = 64 -> 0 mod 16; 144 = 9*16 -> 0 mod 16 */
+    movdqu %xmm0,   0(%rsp)
+    movdqu %xmm1,  16(%rsp)
+    movdqu %xmm2,  32(%rsp)
+    movdqu %xmm3,  48(%rsp)
+    movdqu %xmm4,  64(%rsp)
+    movdqu %xmm5,  80(%rsp)
+    movdqu %xmm6,  96(%rsp)
+    movdqu %xmm7, 112(%rsp)
+
+    movl  0x0C(%r12), %eax
+    cmpl  $1, %eax
+    je    .Lreq_img
+    cmpl  $3, %eax
+    je    .Lreq_tex
+    jmp   .Ltex_done
+
+.Lreq_img:
+    movl  $2, %eax
+    xchgl %eax, 0x0C(%r12)          /* claim request 1 -> 2 */
+    cmpl  $1, %eax
+    jne   .Ltex_done
+    movq  0x50(%r12), %rax          /* fn_rawimage_create */
+    testq %rax, %rax
+    jz    .Ltex_err
+    movl  0x14(%r12), %ecx          /* tex_w */
+    movl  0x18(%r12), %edx          /* tex_h */
+    movl  %ecx, 128(%rsp)
+    movl  %edx, 132(%rsp)
+    leaq  128(%rsp), %rdx           /* arg3: &{w, h} */
+    movl  $1, %edi                  /* arg1: format R8G8B8A8 */
+    movl  $1, %esi                  /* arg2: mip count 1 */
+    xorl  %ecx, %ecx
+    xorl  %r8d, %r8d
+    xorl  %r9d, %r9d
+    callq *%rax
+    testq %rax, %rax
+    jz    .Ltex_err
+    lock incl 0x08(%rax)            /* hold RawImage refcount */
+    movq  %rax, 0x20(%r12)          /* hud->tex_img = img */
+    movl  $1, 0x10(%r12)            /* hud->tex_done = 1 */
+    movl  $0, 0x0C(%r12)            /* hud->tex_req = 0 */
+    jmp   .Ltex_done
+
+.Lreq_tex:
+    movl  $4, %eax
+    xchgl %eax, 0x0C(%r12)          /* claim request 3 -> 4 */
+    cmpl  $3, %eax
+    jne   .Ltex_done
+    cmpq  $0, 0x20(%r12)            /* tex_img */
+    je    .Ltex_err
+    cmpq  $0, 0x28(%r12)            /* tex_tm */
+    je    .Ltex_err
+    cmpq  $0, 0x58(%r12)            /* fn_tm_create_tex */
+    je    .Ltex_err
+    movq  0x30(%r12), %rax          /* tex_pthread_create */
+    testq %rax, %rax
+    jz    .Ltex_err
+    movq  $0, 128(%rsp)
+    leaq  128(%rsp), %rdi           /* &tid */
+    xorl  %esi, %esi                /* NULL attr */
+    leaq  qnav_tex_thread(%rip), %rdx
+    movq  %r12, %rcx                /* arg = hud_blk */
+    callq *%rax
+    testl %eax, %eax
+    jnz   .Ltex_err
+    jmp   .Ltex_done
+
+.Ltex_err:
+    movl  $4, 0x10(%r12)            /* hud->tex_done = 4 (error) */
+    movl  $0, 0x0C(%r12)
+
+.Ltex_done:
+    movdqu   0(%rsp), %xmm0
+    movdqu  16(%rsp), %xmm1
+    movdqu  32(%rsp), %xmm2
+    movdqu  48(%rsp), %xmm3
+    movdqu  64(%rsp), %xmm4
+    movdqu  80(%rsp), %xmm5
+    movdqu  96(%rsp), %xmm6
+    movdqu 112(%rsp), %xmm7
+    addq  $144, %rsp
+    popq  %r9
+    popq  %r8
+    popq  %rcx
+    popq  %rdx
+    popq  %rsi
+    popq  %rdi
+    popq  %rax
+    retq
+
+    .p2align 4
+qnav_tex_thread:
+    pushq %rbx
+    movq  %rdi, %rbx
+    movq  0x28(%rbx), %rdi          /* TextureManager* */
+    movq  0x20(%rbx), %rsi          /* RawImage* */
+    callq *0x58(%rbx)               /* fn_tm_create_tex(tm, img) */
+    movq  %rax, 0x38(%rbx)          /* hud->tex_ui = tex */
+    movl  $3, 0x10(%rbx)            /* hud->tex_done = 3 */
+    movl  $0, 0x0C(%rbx)            /* hud->tex_req = 0 */
+    xorl  %eax, %eax
     popq  %rbx
     retq
 

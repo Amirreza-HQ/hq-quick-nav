@@ -1,6 +1,7 @@
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 
@@ -8,6 +9,7 @@
 #include "cave_find.h"
 #include "pad_hook_cave.h"
 #include "qnav_hook_cave.h"
+#include "render_hook_cave.h"
 
 static uint32_t g_mock_pad_btn = 0;
 static uint8_t  g_mock_l2 = 0, g_mock_r2 = 0;
@@ -77,6 +79,168 @@ static void mock_orig_foreach(void *mgr, void *ctx, cb_fn cb, uint32_t layer) {
     (void)layer;
     for (int i = 0; i < 6; i++)
         cb(ctx, &g_blips[i]);
+}
+
+/* Mock Scaleform HAL & GPU draw callbacks for render_hook.S + texture IPC tests. */
+static int g_mock_raw_rc = 0;
+static uint8_t g_mock_raw_img[64];
+static uint8_t g_mock_tex_obj[32];
+static int g_raw_img_calls = 0;
+static int g_tm_tex_calls = 0;
+static int g_endscene_calls = 0;
+static int g_blend_calls = 0;
+static int g_raster_calls = 0;
+static int g_shader_calls = 0;
+static int g_uniform_calls = 0;
+static int g_mvp_calls = 0;
+static int g_vb_calls = 0;
+static int g_draw_calls = 0;
+static int g_flush_calls = 0;
+static float g_last_mul = -1.0f;
+
+static void *mock_rawimage_create(int fmt, int mips, const uint32_t *wh, int a, int b, int c) {
+    (void)a; (void)b; (void)c;
+    assert(fmt == 1 && mips == 1);
+    assert(wh[0] == 1024 && wh[1] == 128);
+    g_raw_img_calls++;
+    memset(g_mock_raw_img, 0, sizeof g_mock_raw_img);
+    g_mock_raw_rc = 1;
+    return g_mock_raw_img;
+}
+
+static void *mock_tm_create_tex(void *tm, void *img) {
+    assert(tm == (void *)0x12345678ULL);
+    assert(img == g_mock_raw_img);
+    g_tm_tex_calls++;
+    return g_mock_tex_obj;
+}
+
+static int mock_pthread_create(uint64_t *tid, void *attr, void *(*fn)(void *), void *arg) {
+    (void)attr;
+    *tid = 1;
+    fn(arg); /* run synchronously in unit test */
+    return 0;
+}
+
+static void mock_endscene_inner(void *hal) { (void)hal; g_endscene_calls++; }
+static void mock_apply_blend(void *hal, int mode, int premul) { (void)hal; assert(mode == 1 && premul == 1); g_blend_calls++; }
+static void mock_apply_raster(void *hal, int mode) { (void)hal; assert(mode == 0); g_raster_calls++; }
+static uint8_t mock_set_shader(void *si, int id, void *sm) { (void)si; (void)sm; assert(id == 0x0A); g_shader_calls++; return 1; }
+static void mock_set_uniform(void *si, void *buf, int reg, const float *val, int cnt, int a, int b) {
+    (void)si; (void)buf; (void)a; (void)b;
+    assert(cnt == 4);
+    if (reg == 8) g_last_mul = val[0];
+    g_uniform_calls++;
+}
+static void mock_set_mvp_tex(int n, void *texs, void *uv, void *si) { (void)texs; (void)uv; (void)si; assert(n == 1); g_mvp_calls++; }
+static void mock_set_quad_vb(void *hal) { (void)hal; g_vb_calls++; }
+static void mock_draw_prim(void *hal, int prim) { (void)hal; assert(prim == 6); g_draw_calls++; }
+static void mock_cache_flush(void *cache) { (void)cache; g_flush_calls++; }
+
+static void test_hud_and_render_hook(uint8_t *mem) {
+    uint8_t *ren_cave = mem + 0x3000;
+    uint8_t *qn_cave  = mem + 0x2000;
+    struct qnav_ctrl *ctrl = (struct qnav_ctrl *)(mem + 0x8000);
+    struct qnav_hud_blk *hud = (struct qnav_hud_blk *)(mem + 0x9000);
+    memset(hud, 0, sizeof *hud);
+
+    assert(qnav_patch_cave_multi(ren_cave, RENDER_HOOK_CAVE, RENDER_HOOK_LEN,
+                                 RENDER_HOOK_REL_COUNT, RENDER_HOOK_REL_OFFS, RENDER_HOOK_REL_ADDENDS,
+                                 (uint64_t)(uintptr_t)ren_cave, (uint64_t)(uintptr_t)hud));
+
+    hud->magic = QNAV_HUD_MAGIC;
+    hud->version = QNAV_HUD_ABI_VER;
+    hud->fn_rawimage_create = (uint64_t)(uintptr_t)mock_rawimage_create;
+    hud->fn_tm_create_tex   = (uint64_t)(uintptr_t)mock_tm_create_tex;
+    hud->tex_pthread_create = (uint64_t)(uintptr_t)mock_pthread_create;
+    hud->fn_endscene_inner  = (uint64_t)(uintptr_t)mock_endscene_inner;
+    hud->fn_apply_blend     = (uint64_t)(uintptr_t)mock_apply_blend;
+    hud->fn_apply_raster    = (uint64_t)(uintptr_t)mock_apply_raster;
+    hud->fn_set_shader      = (uint64_t)(uintptr_t)mock_set_shader;
+    hud->fn_set_uniform     = (uint64_t)(uintptr_t)mock_set_uniform;
+    hud->fn_set_mvp_tex     = (uint64_t)(uintptr_t)mock_set_mvp_tex;
+    hud->fn_set_quad_vb     = (uint64_t)(uintptr_t)mock_set_quad_vb;
+    hud->fn_draw_prim       = (uint64_t)(uintptr_t)mock_draw_prim;
+    hud->fn_cache_flush     = (uint64_t)(uintptr_t)mock_cache_flush;
+    ctrl->hud_addr = (uint64_t)(uintptr_t)hud;
+
+    typedef void (*foreach_fn)(void *, void *, cb_fn, uint32_t);
+    foreach_fn qh = (foreach_fn)(uintptr_t)qn_cave;
+    struct mock_ctx ctx = { {0}, &g_orig_filter };
+
+    /* Texture IPC step 1: request RawImage creation */
+    hud->tex_w = 1024; hud->tex_h = 128; hud->tex_req = 1; hud->tex_done = 0;
+    qh(NULL, &ctx, mock_orig_cb, 0x12345678u);
+    assert(g_raw_img_calls == 1 && hud->tex_done == 1 && hud->tex_req == 0);
+    assert(hud->tex_img == (uint64_t)(uintptr_t)g_mock_raw_img);
+    uint32_t rc = 0; memcpy(&rc, g_mock_raw_img + 8, 4);
+    assert(rc == 1); /* refcount incremented */
+
+    /* Texture IPC step 2: request Texture creation via thread helper */
+    hud->tex_tm = 0x12345678ULL; hud->tex_req = 3; hud->tex_done = 0;
+    qh(NULL, &ctx, mock_orig_cb, 0x12345678u);
+    assert(g_tm_tex_calls == 1 && hud->tex_done == 3 && hud->tex_req == 0);
+    assert(hud->tex_ui == (uint64_t)(uintptr_t)g_mock_tex_obj);
+
+    /* Fake HAL -> grc_ctx -> rt -> rt_tex (1920x1080) */
+    uint8_t *fake_hal = calloc(1, 0xA000);
+    uint8_t *fake_ctx = calloc(1, 0x12600);
+    uint8_t *fake_rt  = calloc(1, 0x20);
+    uint8_t *fake_tex = calloc(1, 0x40);
+    assert(fake_hal && fake_ctx && fake_rt && fake_tex);
+    uint16_t rw = 1920, rh = 1080;
+    memcpy(fake_tex + 0x38, &rw, 2);
+    memcpy(fake_tex + 0x3A, &rh, 2);
+    memcpy(fake_rt + 0x08, &fake_tex, 8);
+    memcpy(fake_ctx + 0x124D0, &fake_rt, 8);
+    memcpy(fake_hal + 0x9BA0, &fake_ctx, 8);
+    uint64_t sm = 0xCAFEBABEULL;
+    memcpy(fake_hal + 0x9B70, &sm, 8);
+
+    hud->target_hal = (uint64_t)(uintptr_t)fake_hal;
+    hud->ui_enabled = 1;
+    hud->panels[0].tex_ui = (uint64_t)(uintptr_t)g_mock_tex_obj;
+    hud->panels[0].visible = 1;
+    hud->panels[0].cxform_mul[0] = 0.75f;
+    hud->panels[1].tex_ui = (uint64_t)(uintptr_t)g_mock_tex_obj;
+    hud->panels[1].visible = 1;
+    hud->panels[1].cxform_mul[0] = 0.75f;
+
+    typedef void (*render_fn)(void *);
+    render_fn rh_fn = (render_fn)(uintptr_t)ren_cave;
+
+    /* First render pass draws both panels and tail-calls fn_endscene_inner */
+    rh_fn(fake_hal);
+    assert(g_endscene_calls == 1);
+    assert(g_draw_calls == 2 && g_blend_calls == 2 && g_raster_calls == 2);
+    assert(g_shader_calls == 2 && g_uniform_calls == 4 && g_mvp_calls == 2 && g_vb_calls == 2 && g_flush_calls == 2);
+    assert(hud->quads_drawn == 2 && hud->last_rt_w == 1920 && hud->last_rt_h == 1080);
+    assert(g_last_mul == 0.75f);
+    assert(fake_hal[0x12A8] == 1); /* init guard ran */
+
+    /* Second call on SAME game_frame_id MUST NOT double-draw */
+    rh_fn(fake_hal);
+    assert(g_endscene_calls == 2);
+    assert(g_draw_calls == 2);
+
+    /* Advance game_frame_id -> draws again! */
+    hud->game_frame_id++;
+    rh_fn(fake_hal);
+    assert(g_endscene_calls == 3);
+    assert(g_draw_calls == 4);
+
+    /* Small render target (<1280x720) -> skipped cleanly */
+    rw = 512; rh = 512;
+    memcpy(fake_tex + 0x38, &rw, 2);
+    memcpy(fake_tex + 0x3A, &rh, 2);
+    hud->game_frame_id++;
+    rh_fn(fake_hal);
+    assert(g_endscene_calls == 4 && g_draw_calls == 4);
+
+    free(fake_hal);
+    free(fake_ctx);
+    free(fake_rt);
+    free(fake_tex);
 }
 
 int main(void) {
@@ -211,6 +375,8 @@ int main(void) {
     ctrl->edge_arrows = 0;
     qh(NULL, &ctx, mock_orig_cb, QNAV_LAYER_QUICKNAV);
     assert(g_seen_i94[0] == -25);
+
+    test_hud_and_render_hook(mem);
 
     munmap(mem, map_sz);
     printf("hooks_test: PASS\n");

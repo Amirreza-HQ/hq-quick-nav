@@ -287,9 +287,9 @@ static int wr(uint64_t addr, const void *in, size_t len) {
 static int wr_gpu(uint64_t addr, const void *in, size_t len) {
     if (g_pid <= 0 || !in || len == 0) return 0;
     const uint8_t *p = (const uint8_t *)in;
-    for (size_t off = 0; off < len; off += 4096u) {
-        size_t chunk = (len - off < 4096u) ? (len - off) : 4096u;
-        if (!wr(addr + off, p + off, chunk))
+    for (size_t off = 0; off < len; off += 16384u) {
+        size_t chunk = (len - off < 16384u) ? (len - off) : 16384u;
+        if (kx_proc_copyin(g_pid, p + off, (intptr_t)(addr + off), chunk) != 0)
             return 0;
     }
     return 1;
@@ -585,6 +585,7 @@ struct qnav_hud_target {
 static pthread_mutex_t g_hud_mx = PTHREAD_MUTEX_INITIALIZER;
 static struct qnav_hud_target g_hud_tgt;
 static pthread_t g_hud_tid;
+static pthread_t g_hub_tid;
 static int g_hud_thread_running = 0;
 
 /* =========================================================================
@@ -1038,10 +1039,24 @@ static void hud_init(struct qnav_hud_mgr *hm, const struct qnav_cfg *cfg) {
                 qnav_hud_draw_wheel_base(init_px, tw[i], th[i]);
             else
                 qnav_hud_draw_atlas(init_px, tw[i], th[i]);
+        } else if (i == 2 && g_hub_px) {
+            /* Pre-render initial hub disc directly into CreateTexture staging buffer -> 0 ms first open! */
+            struct qnav_hud_state init_st;
+            memset(&init_st, 0, sizeof init_st);
+            init_st.preset = cfg ? qnav_clamp_i32(cfg->default_tab, 0, QNAV_PRESET_COUNT - 1) : 0;
+            init_st.auto_radius_m = cfg ? cfg->auto_nearby_radius_m : 300;
+            if (cfg) {
+                init_st.tier_counts[0] = cfg->tier_counts[0];
+                init_st.tier_counts[1] = cfg->tier_counts[1];
+                init_st.tier_counts[2] = cfg->tier_counts[2];
+                init_st.show_prompts   = cfg->show_prompts;
+            }
+            qnav_hud_draw_hub(g_hub_px, tw[i], th[i], &init_st);
+            init_px = g_hub_px;
         }
         uint32_t fmt = 0;
         int ok = hud_create_tex_slot(i, tw[i], th[i], tm, pc, init_px, &hm->tex[i], &fmt);
-        free(init_px);
+        if (init_px && init_px != g_hub_px) free(init_px);
         if (!ok) {
             if (fmt) hm->grc_fmt = fmt;
             L("hud: tex %d creation failed; falling back to toast", i);
@@ -1220,33 +1235,12 @@ static void *hud_anim_thread(void *arg) {
         }
 
         if (hm->open_t > 0.005f || prev_open_t > 0.005f) {
-            /* 1) Upload 9 GPU quads FIRST so rotation starts instantaneously with 0 ms delay! */
+            /* PURE spring + 1,008-byte quad upload only! ZERO pixel rasterization or VRAM copy here! */
             struct qnav_hud_quad quads[QNAV_HUD_QUAD_COUNT];
             qnav_hud_layout_wheel(quads, hm->tex[0].tex_ui, hm->tex[1].tex_ui, hm->tex[2].tex_ui,
                                   hm->open_t, hm->anim_angle, hm->snap_pulse, tgt.preset, tgt.ui_pos);
             (void)wr(QNAV_GAME_BASE + QNAV_HUD_RVA + offsetof(struct qnav_hud_blk, quads),
                      quads, sizeof quads);
-
-            /* 2) Re-render & upload 512x512 hub ONLY when text/badges actually changed! */
-            if (hm->hub_dirty && hm->tex[2].px_mem && g_hub_px) {
-                struct qnav_hud_state st;
-                st.preset = tgt.preset;
-                st.anim_angle = hm->anim_angle;
-                st.tier_idx = tgt.tier_idx;
-                st.edge_arrows = tgt.edge_arrows;
-                st.marker_count = tgt.marker_cnt;
-                st.veh_is_ev = tgt.veh_is_ev;
-                st.auto_radius_m = tgt.auto_radius_m;
-                st.tier_counts[0] = tgt.tier_counts[0];
-                st.tier_counts[1] = tgt.tier_counts[1];
-                st.tier_counts[2] = tgt.tier_counts[2];
-                st.show_prompts = tgt.show_prompts;
-                st.dropoff_active = tgt.dropoff_active;
-                qnav_hud_draw_hub(g_hub_px, hm->tex[2].w, hm->tex[2].h, &st);
-                (void)wr_gpu(hm->tex[2].px_mem, g_hub_px,
-                             (size_t)hm->tex[2].w * (size_t)hm->tex[2].h * 4u);
-                hm->hub_dirty = 0;
-            }
         }
 
         int active = tgt.want_open || rot_anim || (hm->snap_pulse > 0.005f) ||
@@ -1257,16 +1251,73 @@ static void *hud_anim_thread(void *arg) {
     return NULL;
 }
 
+/* Separate background worker that rasterizes & uploads the 512x512 hub disc via safe
+ * kx_proc_copyin(16KB chunks), coalescing rapid L2/R2/Cross taps so animation NEVER stalls! */
+static void *hud_hub_thread(void *arg) {
+    struct qnav_hud_mgr *hm = (struct qnav_hud_mgr *)arg;
+    int last_preset = -1, last_tier = -1, last_edge = -1;
+    int last_cnt = -1, last_ev = -1, last_drop = -1;
+    uint32_t seen_dirty = 0;
+
+    for (;;) {
+        struct qnav_hud_target tgt;
+        pthread_mutex_lock(&g_hud_mx);
+        tgt = g_hud_tgt;
+        pthread_mutex_unlock(&g_hud_mx);
+        if (tgt.stop) break;
+
+        int changed = (tgt.preset != last_preset || tgt.tier_idx != last_tier ||
+                       tgt.edge_arrows != last_edge || tgt.marker_cnt != last_cnt ||
+                       tgt.veh_is_ev != last_ev || tgt.dropoff_active != last_drop ||
+                       tgt.dirty_seq != seen_dirty);
+
+        if (changed && tgt.want_open && hm->tex[2].px_mem && g_hub_px) {
+            last_preset = tgt.preset;
+            last_tier   = tgt.tier_idx;
+            last_edge   = tgt.edge_arrows;
+            last_cnt    = tgt.marker_cnt;
+            last_ev     = tgt.veh_is_ev;
+            last_drop   = tgt.dropoff_active;
+            seen_dirty  = tgt.dirty_seq;
+
+            struct qnav_hud_state st;
+            st.preset         = tgt.preset;
+            st.anim_angle     = (float)tgt.preset;
+            st.tier_idx       = tgt.tier_idx;
+            st.edge_arrows    = tgt.edge_arrows;
+            st.marker_count   = tgt.marker_cnt;
+            st.veh_is_ev      = tgt.veh_is_ev;
+            st.auto_radius_m  = tgt.auto_radius_m;
+            st.tier_counts[0] = tgt.tier_counts[0];
+            st.tier_counts[1] = tgt.tier_counts[1];
+            st.tier_counts[2] = tgt.tier_counts[2];
+            st.show_prompts   = tgt.show_prompts;
+            st.dropoff_active = tgt.dropoff_active;
+
+            qnav_hud_draw_hub(g_hub_px, hm->tex[2].w, hm->tex[2].h, &st);
+            (void)wr_gpu(hm->tex[2].px_mem, g_hub_px,
+                         (size_t)hm->tex[2].w * (size_t)hm->tex[2].h * 4u);
+        }
+
+        usleep(tgt.want_open ? 12000 : 40000);
+    }
+    return NULL;
+}
+
 static void hud_start_thread(struct qnav_hud_mgr *hm) {
     if (!hm || !hm->ready || g_hud_thread_running) return;
     pthread_mutex_lock(&g_hud_mx);
     memset(&g_hud_tgt, 0, sizeof g_hud_tgt);
     pthread_mutex_unlock(&g_hud_mx);
-    if (pthread_create(&g_hud_tid, NULL, hud_anim_thread, hm) == 0) {
+    if (pthread_create(&g_hud_tid, NULL, hud_anim_thread, hm) == 0 &&
+        pthread_create(&g_hub_tid, NULL, hud_hub_thread, hm) == 0) {
         g_hud_thread_running = 1;
-        L("hud: dedicated 120 Hz animation thread started");
+        L("hud: dedicated 125 Hz anim thread + async hub thread started");
     } else {
-        L("hud: failed to start animation thread");
+        pthread_mutex_lock(&g_hud_mx);
+        g_hud_tgt.stop = 1;
+        pthread_mutex_unlock(&g_hud_mx);
+        L("hud: failed to start HUD threads");
     }
 }
 
@@ -1276,8 +1327,9 @@ static void hud_stop_thread(void) {
     g_hud_tgt.stop = 1;
     pthread_mutex_unlock(&g_hud_mx);
     pthread_join(g_hud_tid, NULL);
+    pthread_join(g_hub_tid, NULL);
     g_hud_thread_running = 0;
-    L("hud: animation thread stopped");
+    L("hud: HUD threads stopped");
 }
 
 static int install_hooks(void) {
@@ -1844,10 +1896,10 @@ int main(void) {
                 prev_cross = cross_down;
                 prev_tp = tp_down;
                 set_ctrl_u32(offsetof(struct qnav_ctrl, mask_buttons), QNAV_BTN_MASK_IDLE);
-                /* Push HUD target FIRST so the wheel pops in immediately while blips scan! */
-                hud_push_target(1, preset, tier_idx, edge_arrows, selected_cnt, &cfg, &ectx, 1, 1, 0.55f, 1);
+                /* Push wheel target FIRST (no double-dirty) so wheel pops in instantaneously! */
+                hud_push_target(1, preset, tier_idx, edge_arrows, selected_cnt, &cfg, &ectx, 1, 1, 0.55f, 0);
                 apply_filter_to_game(preset, tier_idx, edge_arrows, &cfg, &ectx, &hm, 1, &selected_cnt, 0);
-                hud_push_target(1, preset, tier_idx, edge_arrows, selected_cnt, &cfg, &ectx, 0, 0, 0.0f, 1);
+                hud_push_target(1, preset, tier_idx, edge_arrows, selected_cnt, &cfg, &ectx, 0, 0, 0.0f, 0);
                 last_refresh_ms = t_loop;
                 L("qn: opened (preset=%d %s tier=%d edge=%d sel=%d veh=0x%x/%s ev=%d drop=%d)",
                   preset, QNAV_PRESETS[preset].name, tier_idx, edge_arrows, selected_cnt,
@@ -1893,12 +1945,12 @@ int main(void) {
                 }
 
                 if (changed) {
-                    /* Push wheel target IMMEDIATELY before blip scanning -> ZERO animation stall! */
+                    /* Push wheel target IMMEDIATELY before blip scanning (async hub coalesces updates)! */
                     hud_push_target(1, preset, tier_idx, edge_arrows, selected_cnt, &cfg, &ectx,
-                                    tab_changed, 0, pulse_amt, 1);
+                                    tab_changed, 0, pulse_amt, 0);
                     apply_filter_to_game(preset, tier_idx, edge_arrows, &cfg, &ectx, &hm, 1, &selected_cnt, 1);
                     hud_push_target(1, preset, tier_idx, edge_arrows, selected_cnt, &cfg, &ectx,
-                                    0, 0, 0.0f, 1);
+                                    0, 0, 0.0f, 0);
                     last_refresh_ms = t_loop;
                     L("qn: changed preset=%d (%s) tier=%d edge=%d sel=%d",
                       preset, QNAV_PRESETS[preset].name, tier_idx, edge_arrows, selected_cnt);

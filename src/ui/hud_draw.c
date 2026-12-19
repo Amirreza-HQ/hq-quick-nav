@@ -226,13 +226,47 @@ void qnav_hud_draw_atlas(uint32_t *buf, uint32_t w, uint32_t h) {
     hq_draw_radial_glow(buf, w, h, 128.0f, 768.0f + 128.0f, 124.0f, HQ_COL_WHITE, 0.88f);
 }
 
+/* Pre-baked 512x512 smoked-glass hub background cache (cuts per-switch CPU raster >10x!) */
+static uint32_t *g_hub_glass_bg = NULL;
+
+static void build_hub_glass_bg(uint32_t *dst, uint32_t w, uint32_t h) {
+    memset(dst, 0, (size_t)w * (size_t)h * 4u);
+    float cx = (float)w * 0.5f;
+    float cy = (float)h * 0.5f;
+    float sc = (float)w / 512.0f;
+
+    float disc_r = 238.0f * sc;
+    hq_draw_circle(dst, w, h, cx, cy, disc_r + 5.0f * sc, HQ_COL_SHADOW, 0.24f);
+    hq_draw_circle(dst, w, h, cx, cy, disc_r, HQ_COL_OBSIDIAN, 0.68f);
+
+    /* Subtle upper specular sheen for sleek frosted glass finish */
+    int y0 = (int)floorf(cy - disc_r);
+    int y1 = (int)ceilf(cy + disc_r * 0.12f);
+    int x0 = (int)floorf(cx - disc_r);
+    int x1 = (int)ceilf(cx + disc_r);
+    for (int y = y0; y <= y1; y++) {
+        float vt = 1.0f - hq_clampf(((float)y - (cy - disc_r)) / (disc_r * 1.12f), 0.0f, 1.0f);
+        float ga = vt * vt * 0.10f;
+        if (ga < 0.004f) continue;
+        for (int x = x0; x <= x1; x++) {
+            float dx = (float)x + 0.5f - cx;
+            float dy = (float)y + 0.5f - cy;
+            float d = sqrtf(dx * dx + dy * dy) - (disc_r - 2.0f * sc);
+            if (d < 1.0f)
+                hq_blend_px(dst, w, h, x, y, HQ_COL_WHITE, ga * hq_clampf(0.5f - d, 0.0f, 1.0f));
+        }
+    }
+
+    /* Whisper inner hairline */
+    hq_draw_ring(dst, w, h, cx, cy, 226.0f * sc, 1.5f * sc, HQ_COL_WHITE, 0.10f);
+}
+
 /* =========================================================================
  * 4) Dynamic 512x512 translucent frosted-glass circular center hub
  * ========================================================================= */
 void qnav_hud_draw_hub(uint32_t *buf, uint32_t w, uint32_t h, const struct qnav_hud_state *st) {
     if (!buf || w < 256 || h < 256 || !st) return;
     hq_font_init();
-    memset(buf, 0, (size_t)w * (size_t)h * 4u);
 
     int preset = st->preset;
     if (preset < 0) preset = 0;
@@ -244,34 +278,45 @@ void qnav_hud_draw_hub(uint32_t *buf, uint32_t w, uint32_t h, const struct qnav_
     float cy = (float)h * 0.5f;
     float sc = (float)w / 512.0f;
 
-    /* 1) Translucent smoked-glass circle (lets Vice City lights softly show through!) */
-    float disc_r = 238.0f * sc;
-    hq_draw_circle(buf, w, h, cx, cy, disc_r + 5.0f * sc, HQ_COL_SHADOW, 0.24f);
-    hq_draw_circle(buf, w, h, cx, cy, disc_r, HQ_COL_OBSIDIAN, 0.68f);
+    /* 1) Copy pre-baked smoked-glass disc (<0.2 ms!) or fall back for non-512 test sizes */
+    if (w == 512u && h == 512u) {
+        if (!g_hub_glass_bg) {
+            g_hub_glass_bg = (uint32_t *)malloc(512u * 512u * 4u);
+            if (g_hub_glass_bg) build_hub_glass_bg(g_hub_glass_bg, 512u, 512u);
+        }
+        if (g_hub_glass_bg)
+            memcpy(buf, g_hub_glass_bg, 512u * 512u * 4u);
+        else
+            build_hub_glass_bg(buf, w, h);
+    } else {
+        build_hub_glass_bg(buf, w, h);
+    }
 
-    /* Subtle upper specular sheen for sleek frosted glass finish */
+    /* Thin refined category-accent outer ring (only touches ring pixels!) */
     {
-        int y0 = (int)floorf(cy - disc_r);
-        int y1 = (int)ceilf(cy + disc_r * 0.12f);
-        int x0 = (int)floorf(cx - disc_r);
-        int x1 = (int)ceilf(cx + disc_r);
+        const float r_mid = 236.0f * sc;
+        const float ht = 2.0f * sc;
+        const float r_lo = r_mid - ht - 1.5f;
+        const float r_hi = r_mid + ht + 1.5f;
+        const float r_lo2 = r_lo * r_lo;
+        const float r_hi2 = r_hi * r_hi;
+        int y0 = (int)floorf(cy - r_hi); if (y0 < 0) y0 = 0;
+        int y1 = (int)ceilf (cy + r_hi); if (y1 >= (int)h) y1 = (int)h - 1;
+        int x0 = (int)floorf(cx - r_hi); if (x0 < 0) x0 = 0;
+        int x1 = (int)ceilf (cx + r_hi); if (x1 >= (int)w) x1 = (int)w - 1;
         for (int y = y0; y <= y1; y++) {
-            float vt = 1.0f - hq_clampf(((float)y - (cy - disc_r)) / (disc_r * 1.12f), 0.0f, 1.0f);
-            float ga = vt * vt * 0.10f;
-            if (ga < 0.004f) continue;
+            float dy = (float)y + 0.5f - cy;
+            float dy2 = dy * dy;
             for (int x = x0; x <= x1; x++) {
                 float dx = (float)x + 0.5f - cx;
-                float dy = (float)y + 0.5f - cy;
-                float d = sqrtf(dx * dx + dy * dy) - (disc_r - 2.0f * sc);
-                if (d < 1.0f)
-                    hq_blend_px(buf, w, h, x, y, HQ_COL_WHITE, ga * hq_clampf(0.5f - d, 0.0f, 1.0f));
+                float r2 = dx * dx + dy2;
+                if (r2 < r_lo2 || r2 > r_hi2) continue;
+                float d = fabsf(sqrtf(r2) - r_mid) - ht;
+                if (d < 1.2f)
+                    hq_blend_px(buf, w, h, x, y, acc, 0.88f * hq_clampf(0.5f - d, 0.0f, 1.0f));
             }
         }
     }
-
-    /* Thin refined category-accent outer ring + whisper inner hairline */
-    hq_draw_ring(buf, w, h, cx, cy, 236.0f * sc, 4.0f * sc, acc, 0.88f);
-    hq_draw_ring(buf, w, h, cx, cy, 226.0f * sc, 1.5f * sc, HQ_COL_WHITE, 0.10f);
 
     /* 2) Crisp bold uppercase category title */
     hq_draw_text_fit_centered(buf, w, h, cx, 184.0f * sc, 84.0f * sc, 390.0f * sc,

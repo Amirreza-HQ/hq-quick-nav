@@ -444,8 +444,8 @@ static int load_or_create_cfg(struct qnav_cfg *cfg, time_t *seen_mtime, int forc
         fclose(f);
     }
 
-    if (strstr(buf, "config_version=4") == NULL) {
-        const char *bak = "/data/hq_quick_nav/config.v3.bak";
+    if (strstr(buf, "config_version=5") == NULL) {
+        const char *bak = "/data/hq_quick_nav/config.v4.bak";
         (void)unlink(bak);
         (void)rename(QNAV_CONF, bak);
         write_default_cfg(cfg, seen_mtime);
@@ -454,11 +454,13 @@ static int load_or_create_cfg(struct qnav_cfg *cfg, time_t *seen_mtime, int forc
     }
 
     qnav_cfg_parse(cfg, buf);
-    L("cfg: ver=%d def_tab=%d reset_tab=%d tiers=%d,%d,%d auto_r=%dm dropoff=%dmin prompts=%d toast=%d ev_ovr=%d gas_ovr=%d",
+    L("cfg: ver=%d def_tab=%d reset_tab=%d tiers=%d,%d,%d auto_r=%dm dropoff=%dmin prompts=%d hud=%d ui_pos=%s toast=%d ev_ovr=%d gas_ovr=%d",
       (int)cfg->config_version, (int)cfg->default_tab, (int)cfg->always_reset_tab,
       (int)cfg->tier_counts[0], (int)cfg->tier_counts[1], (int)cfg->tier_counts[2],
       (int)cfg->auto_nearby_radius_m, (int)cfg->veh_dropoff_window_min,
-      (int)cfg->show_prompts, (int)cfg->toast,
+      (int)cfg->show_prompts, (int)cfg->hud_enabled,
+      (cfg->ui_pos == QNAV_UI_POS_TOP_LEFT) ? "top_left" : "top_right",
+      (int)cfg->toast,
       cfg->ev_model_cnt, cfg->gas_model_cnt);
     return 1;
 }

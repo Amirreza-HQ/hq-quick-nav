@@ -108,9 +108,9 @@ static void *mock_rawimage_create(int fmt, int mips, const uint32_t *wh, int a, 
     return g_mock_raw_img;
 }
 
-static void *mock_tm_create_tex(void *tm, void *img) {
-    assert(tm == (void *)0x12345678ULL);
+static void *mock_tm_create_tex(void *img, void *tm) {
     assert(img == g_mock_raw_img);
+    assert(tm == (void *)0x12345678ULL);
     g_tm_tex_calls++;
     return g_mock_tex_obj;
 }

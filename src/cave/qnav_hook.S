@@ -167,9 +167,9 @@ qnav_hud_tex_cold:
 qnav_tex_thread:
     pushq %rbx
     movq  %rdi, %rbx
-    movq  0x28(%rbx), %rdi          /* TextureManager* */
-    movq  0x20(%rbx), %rsi          /* RawImage* */
-    callq *0x58(%rbx)               /* fn_tm_create_tex(tm, img) */
+    movq  0x20(%rbx), %rdi          /* arg1: RawImage* (this) */
+    movq  0x28(%rbx), %rsi          /* arg2: TextureManager* */
+    callq *0x58(%rbx)               /* RawImage::GetTexture(img, tm) @ 0x092F1290 */
     movq  %rax, 0x38(%rbx)          /* hud->tex_ui = tex */
     movl  $3, 0x10(%rbx)            /* hud->tex_done = 3 */
     movl  $0, 0x0C(%rbx)            /* hud->tex_req = 0 */

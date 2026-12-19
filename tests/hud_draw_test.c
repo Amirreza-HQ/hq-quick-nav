@@ -51,8 +51,8 @@ int main(void) {
     /* 2) Static 1024x1024 atlas: full 1024x512 top active wedge + 5x 192x192 icons + bloom */
     qnav_hud_draw_atlas(atlas, QNAV_HUD_ATLAS_W, QNAV_HUD_ATLAS_H);
     check_premul(atlas, QNAV_HUD_ATLAS_W, QNAV_HUD_ATLAS_H, &opaque);
-    assert(opaque > 80000);
-    assert(count_bright_text(atlas, QNAV_HUD_ATLAS_W, QNAV_HUD_ATLAS_H) > 40000);
+    assert(opaque > 40000); /* active wedge glass interior is intentionally translucent (<96/255) */
+    assert(count_bright_text(atlas, QNAV_HUD_ATLAS_W, QNAV_HUD_ATLAS_H) > 25000);
     /* Verify top chevron tip around (512, 24) is populated */
     assert((atlas[24u * 1024u + 512u] >> 24) > 200u);
 

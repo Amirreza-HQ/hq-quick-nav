@@ -19,7 +19,7 @@
 #define QNAV_CTRL_MAGIC         0x56414E51u /* "QNAV" */
 #define QNAV_CTRL_ABI_VER       3u
 #define QNAV_HUD_MAGIC          0x44554851u /* "QHUD" */
-#define QNAV_HUD_ABI_VER        3u
+#define QNAV_HUD_ABI_VER        4u
 
 #define QNAV_HUD_QUAD_COUNT     9u
 #define QNAV_HUD_TEX_COUNT      3u
@@ -28,7 +28,7 @@
 #define QNAV_HUD_ATLAS_W        512u
 #define QNAV_HUD_ATLAS_H        512u
 #define QNAV_HUD_HUB_W          512u
-#define QNAV_HUD_HUB_H          256u
+#define QNAV_HUD_HUB_H          512u
 
 /* Verified GTA VI PPSA38500 01.002.001 Scaleform HAL & GPU draw addresses */
 #define QNAV_HAL_A_RVA          0xAF8D9F0ULL
@@ -85,29 +85,14 @@
 #define QNAV_GXT_BANK_VTABLE    0xA64E430ULL
 #define QNAV_GXT_TXT_CLASS      0xA7B7D20ULL
 #define QNAV_GXT_OBJ_CYCLE      0x8061676AAB0ULL
-#define QNAV_GXT_BUF_CAM_RVA    0xE7C7600ULL
-#define QNAV_GXT_BUF_CAM2_RVA   0xE7C7700ULL
-#define QNAV_GXT_BUF_CAP        256u
+#define QNAV_GXT_BUF_MARKERS_RVA 0xE7C7600ULL
+#define QNAV_GXT_BUF_CAP         256u
 
-/* Verified GTA VI 01.002.001 GXT2 prompt objects for Quick Nav camera/view label. */
-#define QNAV_GXT_CAM_COUNT      4u
-#define QNAV_GXT_CAM2_COUNT     9u
-static const uint64_t QNAV_GXT_CAM_OBJS[QNAV_GXT_CAM_COUNT] = {
-    0x80616725720ULL, /* "Change Camera" */
-    0x806167467e0ULL, /* "Change Camera" */
-    0x80616753620ULL, /* "Switch View" */
-    0x80616714cc0ULL, /* "Move Camera" */
-};
-static const uint64_t QNAV_GXT_CAM2_OBJS[QNAV_GXT_CAM2_COUNT] = {
-    0x80616713af0ULL, /* "Camera" */
-    0x8061671a760ULL,
-    0x80616735db0ULL,
-    0x80616753ca0ULL,
-    0x80616761200ULL,
-    0x80616761d50ULL,
-    0x80616773d40ULL,
-    0x80616785630ULL,
-    0x80616797f30ULL,
+/* Verified GTA VI 01.002.001 GXT2 prompt objects for Quick Nav "Markers" ([L1][R1]) row. */
+#define QNAV_GXT_MARKERS_COUNT   2u
+static const uint64_t QNAV_GXT_MARKERS_OBJS[QNAV_GXT_MARKERS_COUNT] = {
+    0x80616762670ULL, /* "Markers" */
+    0x8061677f690ULL, /* "Markers" */
 };
 
 /* DualSense button masks in scePadReadState */
@@ -242,7 +227,8 @@ struct qnav_hud_blk {
     uint32_t last_rt_h;          /* +0xC8 */
     uint32_t pad_cc;             /* +0xCC */
     uint64_t last_hal;           /* +0xD0 */
-    uint64_t pad_d8;             /* +0xD8 */
+    uint32_t vp_rejects;         /* +0xD8: passes rejected by viewport/scissor gate */
+    uint32_t draw_frames;        /* +0xDC: full-screen frames that drew wheel quads */
 
     struct qnav_hud_quad quads[QNAV_HUD_QUAD_COUNT]; /* +0xE0..0x4CF */
 };
@@ -288,6 +274,8 @@ _Static_assert(offsetof(struct qnav_hud_blk, quads_drawn)        == 0xC0, "hud.q
 _Static_assert(offsetof(struct qnav_hud_blk, last_rt_w)          == 0xC4, "hud.last_rt_w");
 _Static_assert(offsetof(struct qnav_hud_blk, last_rt_h)          == 0xC8, "hud.last_rt_h");
 _Static_assert(offsetof(struct qnav_hud_blk, last_hal)           == 0xD0, "hud.last_hal");
+_Static_assert(offsetof(struct qnav_hud_blk, vp_rejects)         == 0xD8, "hud.vp_rejects");
+_Static_assert(offsetof(struct qnav_hud_blk, draw_frames)        == 0xDC, "hud.draw_frames");
 _Static_assert(offsetof(struct qnav_hud_blk, quads)              == 0xE0, "hud.quads");
 _Static_assert(sizeof(struct qnav_hud_blk) == 0x4D0, "hud block exact size");
 _Static_assert(sizeof(struct qnav_hud_blk) <= QNAV_HUD_MAX_BYTES, "hud block fits in .bss tail");
@@ -750,7 +738,7 @@ static inline int qnav_cfg_format(char *out, size_t cap, const struct qnav_cfg *
     qnav_u32_list_format(c->gas_models, c->gas_model_cnt, gas_m, sizeof gas_m);
 
     return snprintf(out, cap,
-        "# HQ Quick Nav v0.7.0 configuration (auto-reloads on save)\n"
+        "# HQ Quick Nav v0.8.0 configuration (auto-reloads on save)\n"
         "# Rule tokens: main_icons,map_markers,gas,ev,atm,gym,pay_n_spray,mod_shop,\n"
         "#   specialty_mod,car_wash,transit,rental,food,style,guns,exploration,\n"
         "#   activities,pawn,jewelry,smash_grab,illegal_ops,rob_purple,rob_purple_veh,\n"

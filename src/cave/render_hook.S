@@ -65,10 +65,10 @@ qnav_render_hook:
     je    .Ldone
 
     /* 4) Resolve active render target dimensions: [[HAL+0x9BA0]+0x124D0]+0x08 -> +0x38/+0x3A */
-    movq  0x9BA0(%rbx), %rax        /* grc_ctx */
-    testq %rax, %rax
+    movq  0x9BA0(%rbx), %r14        /* %r14 = grc_ctx */
+    testq %r14, %r14
     jz    .Ldone
-    movq  0x124D0(%rax), %rax       /* rt */
+    movq  0x124D0(%r14), %rax       /* rt */
     testq %rax, %rax
     jz    .Ldone
     movq  0x08(%rax), %rax          /* rt_tex */
@@ -96,10 +96,33 @@ qnav_render_hook:
     cmpq  $1, 0x1B0(%rbx)           /* root render target stack depth <= 1 */
     ja    .Ldone
 
-    /* Frame pass dedupe: draw ONLY on the LAST full-screen Scaleform pass per game frame. */
+    /* 5) Strict full-screen GPU viewport & scissor gate (eliminates directional flashing
+     *    caused by DRS 3D resolution passes or clipped in-world marker sub-passes). */
+    movl  0x121E8(%r14), %eax       /* vp_x == +/-0.0f? */
+    andl  $0x7FFFFFFF, %eax
+    jnz   .Lvp_rej
+    movl  0x121EC(%r14), %eax       /* vp_y == +/-0.0f? */
+    andl  $0x7FFFFFFF, %eax
+    jnz   .Lvp_rej
+    vcvtsi2ssl %ecx, %xmm0, %xmm0   /* (float)rt_w == vp_w? */
+    vucomiss 0x121F0(%r14), %xmm0
+    jp    .Lvp_rej
+    jne   .Lvp_rej
+    vcvtsi2ssl %edx, %xmm0, %xmm0   /* (float)rt_h == vp_h? */
+    vucomiss 0x121F4(%r14), %xmm0
+    jp    .Lvp_rej
+    jne   .Lvp_rej
+    cmpl  $0, 0x12200(%r14)         /* sc_l == 0? */
+    jne   .Lvp_rej
+    cmpl  $0, 0x12204(%r14)         /* sc_t == 0? */
+    jne   .Lvp_rej
+    cmpl  %ecx, 0x12208(%r14)       /* sc_r >= rt_w? */
+    jl    .Lvp_rej
+    cmpl  %edx, 0x1220C(%r14)       /* sc_b >= rt_h? */
+    jl    .Lvp_rej
+
+    /* Track passes per game_frame_id as diagnostic only — NEVER skip a valid full-screen HUD pass! */
     movl  0xA8(%r12), %r15d         /* game_frame_id */
-    cmpl  %r15d, 0xAC(%r12)         /* drawn_frame_id == game_frame_id? */
-    je    .Ldone
     cmpl  %r15d, 0xB0(%r12)         /* passes_frame_id != game_frame_id? */
     je    .Lsame_frame
     movl  0xB4(%r12), %eax          /* prev passes_this_frame */
@@ -112,12 +135,16 @@ qnav_render_hook:
     movl  %r15d, 0xB0(%r12)         /* passes_frame_id = game_frame_id */
 .Lsame_frame:
     incl  0xB4(%r12)                /* passes_this_frame++ */
-    movl  0xB4(%r12), %eax
-    cmpl  0xB8(%r12), %eax          /* passes_this_frame < passes_per_frame? */
-    jb    .Ldone
     movl  %r15d, 0xAC(%r12)         /* drawn_frame_id = game_frame_id */
+    lock incl 0xDC(%r12)            /* draw_frames++ */
+    jmp   .Ldraw_start
 
-    /* Draw up to 9 radial wheel HUD quads (base, tick ring, 5 icons, halo, hub). */
+.Lvp_rej:
+    lock incl 0xD8(%r12)            /* vp_rejects++ */
+    jmp   .Ldone
+
+.Ldraw_start:
+    /* Draw up to 9 radial wheel HUD quads (base, active wedge, 5 icons, halo, hub). */
     xorl  %r15d, %r15d
 .Lpanel_loop:
     cmpl  $9, %r15d

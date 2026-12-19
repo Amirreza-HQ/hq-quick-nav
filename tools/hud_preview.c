@@ -129,14 +129,12 @@ static void draw_quad_sw(uint32_t *dst, uint32_t dw, uint32_t dh,
                          const struct qnav_hud_quad *q,
                          const uint32_t *tex, uint32_t tw, uint32_t th) {
     if (!q->visible || !tex) return;
-    /* Invert 2x2 linear part of MVP: [a b; c d] * [u; v] = [xn - tx; yn - ty] */
     float a = q->mvp[0], b = q->mvp[1], tx = q->mvp[3];
     float c = q->mvp[4], d = q->mvp[5], ty = q->mvp[7];
     float det = a * d - b * c;
     if (fabsf(det) < 1e-8f) return;
     float idet = 1.0f / det;
 
-    /* Compute tight screen-space bounding box of [0,1]^2 corners */
     float min_sx = 1.0f, max_sx = 0.0f, min_sy = 1.0f, max_sy = 0.0f;
     for (int k = 0; k < 4; k++) {
         float cu = (float)(k & 1), cv = (float)((k >> 1) & 1);
@@ -190,19 +188,58 @@ static void draw_quad_sw(uint32_t *dst, uint32_t dw, uint32_t dh,
     }
 }
 
-static void fill_gta_backdrop(uint32_t *canvas, uint32_t w, uint32_t h) {
+/* Simulates GTA VI blurred Quick Nav night-time Vice City street + player silhouette + pink blips */
+static void fill_gta_1080p_backdrop(uint32_t *canvas, uint32_t w, uint32_t h) {
     for (uint32_t y = 0; y < h; y++) {
         float ty = (float)y / (float)h;
         for (uint32_t x = 0; x < w; x++) {
             float tx = (float)x / (float)w;
-            /* Dusk Vice City street gradient */
-            float r = 42.0f + 78.0f * (1.0f - ty) * tx + 24.0f * ty;
-            float g = 50.0f + 46.0f * (1.0f - ty) + 18.0f * ty;
-            float b = 78.0f + 55.0f * (1.0f - ty) * (1.0f - tx * 0.4f);
+            /* Blurry dark night street gradient */
+            float r = 22.0f + 46.0f * (1.0f - fabsf(ty - 0.55f)) * 0.7f;
+            float g = 24.0f + 42.0f * (1.0f - fabsf(ty - 0.58f)) * 0.65f;
+            float b = 32.0f + 48.0f * (1.0f - ty * 0.5f) * 0.7f;
+            /* Warm headlight glow + cyan neon bokeh */
+            float d1 = (tx - 0.25f) * (tx - 0.25f) + (ty - 0.50f) * (ty - 0.50f);
+            float d2 = (tx - 0.72f) * (tx - 0.72f) + (ty - 0.36f) * (ty - 0.36f);
+            float d3 = (tx - 0.45f) * (tx - 0.45f) + (ty - 0.65f) * (ty - 0.65f);
+            r += 95.0f * expf(-d1 * 32.0f) + 60.0f * expf(-d3 * 18.0f);
+            g += 88.0f * expf(-d1 * 32.0f) + 80.0f * expf(-d2 * 40.0f);
+            b += 60.0f * expf(-d1 * 32.0f) + 95.0f * expf(-d2 * 40.0f);
+            if (r > 255.0f) r = 255.0f;
+            if (g > 255.0f) g = 255.0f;
+            if (b > 255.0f) b = 255.0f;
             canvas[(size_t)y * w + (size_t)x] =
                 (uint32_t)r | ((uint32_t)g << 8) | ((uint32_t)b << 16) | 0xFF000000u;
         }
     }
+    /* Simulated player silhouette in center */
+    hq_draw_circle(canvas, w, h, w * 0.44f, h * 0.35f, 44.0f, (struct hq_rgb){14, 15, 19}, 0.72f);
+    hq_draw_pill(canvas, w, h, w * 0.44f, h * 0.62f, 155.0f, 380.0f,
+                 (struct hq_rgb){14, 15, 19}, 0.70f, (struct hq_rgb){14, 15, 19}, 0.0f, 0.0f);
+    /* Simulated pink GTA VI mission icons on left above the wheel */
+    hq_draw_pill(canvas, w, h, w * 0.048f, h * 0.545f, 34.0f, 34.0f,
+                 HQ_COL_VICE_PINK, 0.95f, HQ_COL_WHITE, 0.85f, 2.0f);
+    hq_draw_pill(canvas, w, h, w * 0.062f, h * 0.570f, 34.0f, 34.0f,
+                 HQ_COL_VICE_PINK, 0.95f, HQ_COL_WHITE, 0.85f, 2.0f);
+}
+
+/* Mock bottom-right native GTA VI Quick Nav prompt stack for realistic visual balance check */
+static void draw_mock_native_prompts(uint32_t *canvas, uint32_t w, uint32_t h, const char *row2) {
+    float rx = (float)w - 58.0f;
+    float y3 = (float)h - 68.0f;
+    float y2 = y3 - 48.0f;
+    float y1 = y2 - 48.0f;
+
+    /* Subtle dark corner vignette so white text pops realistically */
+    hq_draw_radial_glow(canvas, w, h, rx - 160.0f, y2, 460.0f, HQ_COL_SHADOW, 0.38f);
+
+    float tw1 = hq_text_width("CINEMATIC  [R3]", 22.0f);
+    float tw2 = hq_text_width(row2, 22.0f);
+    float tw3 = hq_text_width("CAMERA 1 / 2 / 3  [O]", 22.0f);
+
+    hq_draw_text_centered(canvas, w, h, rx - tw1 * 0.5f, y1, 22.0f, "CINEMATIC  [R3]", HQ_COL_WHITE, 0.92f, 0.7f);
+    hq_draw_text_centered(canvas, w, h, rx - tw2 * 0.5f, y2, 22.0f, row2, HQ_COL_WHITE, 0.96f, 0.7f);
+    hq_draw_text_centered(canvas, w, h, rx - tw3 * 0.5f, y3, 22.0f, "CAMERA 1 / 2 / 3  [O]", HQ_COL_WHITE, 0.92f, 0.7f);
 }
 
 int main(int argc, char **argv) {
@@ -215,8 +252,8 @@ int main(int argc, char **argv) {
     qnav_hud_draw_wheel_base(wheel, QNAV_HUD_WHEEL_W, QNAV_HUD_WHEEL_H);
     qnav_hud_draw_atlas(atlas, QNAV_HUD_ATLAS_W, QNAV_HUD_ATLAS_H);
 
-    /* Render zoomed 640x640 close-up of the bottom-left radial wheel for ultra-clear inspection! */
-    const uint32_t cw = 640u, ch = 640u;
+    /* Full 1920x1080 composite TV preview using EXACT production qnav_hud_layout_wheel()! */
+    const uint32_t cw = 1920u, ch = 1080u;
     uint32_t *canvas = calloc(cw * ch, 4u);
 
     const struct {
@@ -229,11 +266,14 @@ int main(int argc, char **argv) {
         int cnt;
         int ev;
         int drop;
+        const char *mock_prompt;
     } shots[] = {
-        { "01_wheel_quick_ev",          0, 0.00f, 0.0f, 0, 1,  8, 1, 0 },
-        { "02_wheel_auto",              1, 1.00f, 0.5f, 0, 1,  5, 0, 0 },
-        { "03_wheel_rotate_mid",        2, 1.45f, 0.8f, 1, 0, 10, 0, 0 },
-        { "04_wheel_robberies_dropoff", 4, 4.00f, 0.3f, 0, 1,  8, 0, 1 },
+        { "01_tv_1080p_quick_ev",          0, 0.00f, 0.2f, 0, 1,  8, 1, 0,
+          "360° [TP]  |  Mode [X]  |  Filter [L2][R2]  |  MARKERS  [L1] [R1]" },
+        { "02_tv_1080p_auto",              1, 1.00f, 0.6f, 0, 1,  5, 0, 0,
+          "360° [TP]  |  Filter [L2][R2]  |  MARKERS  [L1] [R1]" },
+        { "03_tv_1080p_robberies_dropoff", 4, 4.00f, 0.3f, 0, 1,  8, 0, 1,
+          "360° [TP]  |  Top 6 [X]  |  Filter [L2][R2]  |  MARKERS  [L1] [R1]" },
     };
 
     for (size_t i = 0; i < sizeof(shots) / sizeof(shots[0]); i++) {
@@ -251,35 +291,10 @@ int main(int argc, char **argv) {
         };
         qnav_hud_draw_hub(hub, QNAV_HUD_HUB_W, QNAV_HUD_HUB_H, &st);
         struct qnav_hud_quad quads[QNAV_HUD_QUAD_COUNT];
-        /* Layout centered inside the 640x640 preview window (aspect=1.0, large clear zoom) */
         qnav_hud_layout_wheel(quads, 1ULL, 2ULL, 3ULL, 1.0f, shots[i].angle, shots[i].pulse,
                               shots[i].preset, QNAV_UI_POS_BOTTOM_LEFT);
-        /* Re-center cleanly to preview viewport at 82% width for close-up inspection */
-        float w_prev = 0.82f;
-        float step = (2.0f * QNAV_PI) / 5.0f;
-        const float icon_uv[5][2] = {
-            {0.50f, 0.00f}, {0.75f, 0.00f}, {0.00f, 0.50f}, {0.25f, 0.50f}, {0.50f, 0.50f}
-        };
-        qnav_hud_compute_mvp_rot(quads[QNAV_Q_WHEEL_BASE].mvp, 0.5f, 0.5f, w_prev, w_prev, 0.0f, 1.0f);
-        qnav_hud_compute_mvp_rot(quads[QNAV_Q_TICK_RING].mvp,  0.5f, 0.5f, w_prev * 0.965f, w_prev * 0.965f, -shots[i].angle * step, 1.0f);
-        float orb = w_prev * (179.0f / 512.0f);
-        float hsc = 1.0f + 0.16f * shots[i].pulse;
-        qnav_hud_compute_mvp_rot(quads[QNAV_Q_TOP_HALO].mvp, 0.5f, 0.5f - orb, w_prev * 0.34f * hsc, w_prev * 0.34f * hsc, 0.0f, 1.0f);
-        for (int k = 0; k < 5; k++) {
-            float th = -QNAV_PI * 0.5f + ((float)k - shots[i].angle) * step;
-            float ctop = 0.5f * (1.0f - sinf(th));
-            float prox = ctop * ctop * ctop;
-            float isc = 0.78f + 0.42f * prox + ((k == shots[i].preset) ? 0.09f * shots[i].pulse : 0.0f);
-            float iw = w_prev * 0.145f * isc;
-            qnav_hud_compute_mvp_rot(quads[QNAV_Q_ICON_BASE + k].mvp,
-                                     0.5f + orb * cosf(th), 0.5f + orb * sinf(th), iw, iw, 0.0f, 1.0f);
-            qnav_hud_set_sub_uv(quads[QNAV_Q_ICON_BASE + k].uv, icon_uv[k][0], icon_uv[k][1], 0.25f, 0.25f);
-        }
-        qnav_hud_compute_mvp_rot(quads[QNAV_Q_HUB_TEXT].mvp, 0.5f, 0.5f + w_prev * 0.015f,
-                                 w_prev * 0.465f, w_prev * 0.465f * 0.5f, 0.0f, 1.0f);
 
-        fill_gta_backdrop(canvas, cw, ch);
-        /* Draw order matching render_hook.S: 0..8 (base, tick ring, halo, 5 icons, hub) */
+        fill_gta_1080p_backdrop(canvas, cw, ch);
         for (uint32_t idx = 0; idx < QNAV_HUD_QUAD_COUNT; idx++) {
             const uint32_t *t = (quads[idx].tex_ui == 1ULL) ? wheel
                               : (quads[idx].tex_ui == 2ULL) ? atlas : hub;
@@ -287,6 +302,7 @@ int main(int argc, char **argv) {
             uint32_t th = (quads[idx].tex_ui == 3ULL) ? QNAV_HUD_HUB_H : QNAV_HUD_WHEEL_H;
             draw_quad_sw(canvas, cw, ch, &quads[idx], t, tw, th);
         }
+        draw_mock_native_prompts(canvas, cw, ch, shots[i].mock_prompt);
 
         char path[256];
         snprintf(path, sizeof path, "%s/%s.png", outdir, shots[i].name);

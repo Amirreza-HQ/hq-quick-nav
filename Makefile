@@ -45,8 +45,8 @@ build/ps5/render_hook.o: src/cave/render_hook.S
 $(PS5_REN_H): build/ps5/render_hook.o tools/gen_cave.py
 	$(PYTHON) tools/gen_cave.py $< $@ RENDER_HOOK g_qnav_hud_sym
 
-$(TARGET): src/main.c src/klock.c src/ui/hud_draw.c src/ui/hud_draw.h src/ui/roboto_ttf.h src/klock.h src/version.h src/qnav_ctrl.h src/cave_find.h src/filters.h src/veh_db.h $(PS5_PAD_H) $(PS5_QN_H) $(PS5_REN_H)
-	$(CC) $(CFLAGS) -Isrc -Ibuild/ps5 -o $@ src/main.c src/klock.c src/ui/hud_draw.c -lkernel_sys -lpthread -lkernel
+$(TARGET): src/main.c src/klock.c src/ui/hq_ui.c src/ui/hq_ui.h src/ui/hud_draw.c src/ui/hud_draw.h src/ui/roboto_ttf.h src/klock.h src/version.h src/qnav_ctrl.h src/cave_find.h src/filters.h src/veh_db.h $(PS5_PAD_H) $(PS5_QN_H) $(PS5_REN_H)
+	$(CC) $(CFLAGS) -Isrc -Ibuild/ps5 -o $@ src/main.c src/klock.c src/ui/hq_ui.c src/ui/hud_draw.c -lkernel_sys -lpthread -lkernel
 
 T := build/test
 
@@ -80,8 +80,8 @@ $(T)/cave_find: tests/cave_find_test.c src/cave_find.h | $(T)
 $(T)/hooks: tests/hooks_test.c src/qnav_ctrl.h src/cave_find.h $(TST_PAD_H) $(TST_QN_H) $(TST_REN_H) | $(T)
 	$(HOSTCC) $(HOSTCFLAGS) -mavx -fno-sanitize=function -Isrc -Ibuild/test -o $@ $<
 
-$(T)/hud_draw: tests/hud_draw_test.c src/ui/hud_draw.c src/ui/hud_draw.h src/ui/roboto_ttf.h src/qnav_ctrl.h | $(T)
-	$(HOSTCC) $(HOSTCFLAGS) -Isrc -o $@ tests/hud_draw_test.c src/ui/hud_draw.c -lm
+$(T)/hud_draw: tests/hud_draw_test.c src/ui/hq_ui.c src/ui/hq_ui.h src/ui/hud_draw.c src/ui/hud_draw.h src/ui/roboto_ttf.h src/qnav_ctrl.h | $(T)
+	$(HOSTCC) $(HOSTCFLAGS) -Isrc -o $@ tests/hud_draw_test.c src/ui/hq_ui.c src/ui/hud_draw.c -lm
 
 $(T):
 	mkdir -p $@
@@ -92,9 +92,9 @@ test: $(T)/filters $(T)/cave_find $(T)/hooks $(T)/hud_draw
 	./$(T)/hooks
 	./$(T)/hud_draw
 
-preview: tools/hud_preview.c src/ui/hud_draw.c src/ui/hud_draw.h src/ui/roboto_ttf.h src/qnav_ctrl.h
+preview: tools/hud_preview.c src/ui/hq_ui.c src/ui/hq_ui.h src/ui/hud_draw.c src/ui/hud_draw.h src/ui/roboto_ttf.h src/qnav_ctrl.h
 	mkdir -p build/preview
-	$(HOSTCC) -O2 -Wall -Wextra -Wno-unused-parameter -Wno-unused-function -Isrc -o build/preview/hud_preview tools/hud_preview.c src/ui/hud_draw.c -lm
+	$(HOSTCC) -O2 -Wall -Wextra -Wno-unused-parameter -Wno-unused-function -Isrc -o build/preview/hud_preview tools/hud_preview.c src/ui/hq_ui.c src/ui/hud_draw.c -lm
 	./build/preview/hud_preview build/preview
 
 clean:

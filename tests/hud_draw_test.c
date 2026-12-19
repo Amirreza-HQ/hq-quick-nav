@@ -40,20 +40,21 @@ int main(void) {
     uint32_t *hub   = calloc(QNAV_HUD_HUB_W * QNAV_HUD_HUB_H, 4u);
     assert(wheel && atlas && hub);
 
-    /* 1) Static radial wheel base */
+    /* 1) Static 5-wedge obsidian glass wheel base */
     int opaque = 0;
     qnav_hud_draw_wheel_base(wheel, QNAV_HUD_WHEEL_W, QNAV_HUD_WHEEL_H);
     check_premul(wheel, QNAV_HUD_WHEEL_W, QNAV_HUD_WHEEL_H, &opaque);
-    assert(opaque > 120000);
-    assert((wheel[0] >> 24) == 0); /* corners outside circle transparent */
+    assert(opaque > 75000);
+    assert((wheel[0] >> 24) == 0); /* corners outside wheel transparent */
+    assert((wheel[256u * 512u + 256u] >> 24) < 120u); /* center cutout mostly transparent */
 
-    /* 2) Static compass tick ring + 5 icons + glow halo atlas */
+    /* 2) Static active wedge + top chevron + 5 icons + bloom halo atlas */
     qnav_hud_draw_atlas(atlas, QNAV_HUD_ATLAS_W, QNAV_HUD_ATLAS_H);
     check_premul(atlas, QNAV_HUD_ATLAS_W, QNAV_HUD_ATLAS_H, &opaque);
-    assert(opaque > 18000);
-    assert(count_bright_text(atlas, QNAV_HUD_ATLAS_W, QNAV_HUD_ATLAS_H) > 10000);
+    assert(opaque > 20000);
+    assert(count_bright_text(atlas, QNAV_HUD_ATLAS_W, QNAV_HUD_ATLAS_H) > 12000);
 
-    /* 3) Dynamic hub readout for all 5 categories + vanilla */
+    /* 3) Dynamic 512x512 hub disc for all 5 categories + vanilla */
     struct qnav_hud_state st;
     memset(&st, 0, sizeof st);
     st.edge_arrows = 1;
@@ -71,55 +72,73 @@ int main(void) {
         st.tier_idx = 0;
         qnav_hud_draw_hub(hub, QNAV_HUD_HUB_W, QNAV_HUD_HUB_H, &st);
         check_premul(hub, QNAV_HUD_HUB_W, QNAV_HUD_HUB_H, &opaque);
-        assert(opaque > 3000);
-        assert(count_bright_text(hub, QNAV_HUD_HUB_W, QNAV_HUD_HUB_H) >= 1200);
+        assert(opaque > 150000);
+        assert(count_bright_text(hub, QNAV_HUD_HUB_W, QNAV_HUD_HUB_H) >= 5000);
+        assert((hub[0] >> 24) == 0); /* corners outside circular hub transparent */
     }
     /* Vanilla mode */
     st.preset = 0; st.tier_idx = 1;
     qnav_hud_draw_hub(hub, QNAV_HUD_HUB_W, QNAV_HUD_HUB_H, &st);
     check_premul(hub, QNAV_HUD_HUB_W, QNAV_HUD_HUB_H, &opaque);
-    assert(count_bright_text(hub, QNAV_HUD_HUB_W, QNAV_HUD_HUB_H) >= 800);
+    assert(count_bright_text(hub, QNAV_HUD_HUB_W, QNAV_HUD_HUB_H) >= 4000);
 
-    /* 4) Circular shortest-path wrap math */
+    /* 4) Circular shortest-path wrap math & spring step */
     assert(fabsf(qnav_wrap_delta5(0.0f, 4.0f) - (-1.0f)) < 1e-4f);
     assert(fabsf(qnav_wrap_delta5(4.0f, 0.0f) - ( 1.0f)) < 1e-4f);
     assert(fabsf(qnav_wrap_pos5(-0.5f) - 4.5f) < 1e-4f);
+    float sp = 0.0f, sv = 0.0f;
+    for (int k = 0; k < 120; k++) hq_spring_step(&sp, &sv, 1.0f, 22.0f, 0.008f);
+    assert(fabsf(sp - 1.0f) < 0.01f);
 
-    /* 5) 9-quad rotated wheel layout math (bottom-left default) */
+    /* 5) 9-quad rotated wheel layout math (bottom-left default, ~19.2% screen width) */
     struct qnav_hud_quad quads[QNAV_HUD_QUAD_COUNT];
     qnav_hud_layout_wheel(quads, 0x111ULL, 0x222ULL, 0x333ULL, 1.0f, 0.0f, 0.5f, 0, QNAV_UI_POS_BOTTOM_LEFT);
     for (uint32_t i = 0; i < QNAV_HUD_QUAD_COUNT; i++) {
         assert(quads[i].visible == 1u);
         assert(quads[i].tex_ui != 0ULL);
     }
-    /* Wheel base center is bottom-left (x_ndc < -0.7, y_ndc < -0.4) */
+    /* Wheel base center is bottom-left */
     float bx = quads[0].mvp[0] * 0.5f + quads[0].mvp[1] * 0.5f + quads[0].mvp[3];
     float by = quads[0].mvp[4] * 0.5f + quads[0].mvp[5] * 0.5f + quads[0].mvp[7];
-    assert(bx < -0.75f && by < -0.50f);
-    /* Active icon 0 MUST sit straight above center at 12 o'clock (ix == bx, iy > by) */
+    assert(bx < -0.60f && bx > -0.82f && by < -0.45f && by > -0.70f);
+    /* Active icon 0 sits straight above center at 12 o'clock (ix == bx, iy > by) */
     float i0x = quads[QNAV_Q_ICON_BASE + 0].mvp[0] * 0.5f + quads[QNAV_Q_ICON_BASE + 0].mvp[3];
     float i0y = quads[QNAV_Q_ICON_BASE + 0].mvp[5] * 0.5f + quads[QNAV_Q_ICON_BASE + 0].mvp[7];
-    assert(fabsf(i0x - bx) < 1e-4f && i0y > by + 0.05f);
-    /* Active icon 0 must be larger than inactive icon 2 */
+    assert(fabsf(i0x - bx) < 1e-4f && i0y > by + 0.10f);
+    /* Active icon 0 larger than inactive icon 2 */
     assert(quads[QNAV_Q_ICON_BASE + 0].mvp[0] > quads[QNAV_Q_ICON_BASE + 2].mvp[0]);
-    /* Rotating tick ring by 1 tab must produce non-zero rotation terms */
+    /* Rotating wheel base by 1 tab must produce non-zero rotation terms */
     qnav_hud_layout_wheel(quads, 0x111ULL, 0x222ULL, 0x333ULL, 1.0f, 1.0f, 0.0f, 1, QNAV_UI_POS_BOTTOM_LEFT);
-    assert(fabsf(quads[QNAV_Q_TICK_RING].mvp[1]) > 0.05f);
+    assert(fabsf(quads[QNAV_Q_WHEEL_BASE].mvp[1]) > 0.05f);
 
-    /* 6) Native GXT2 DualSense prompt formatter + |UrgentPulse blip */
+    /* 6) Verified native GXT2 "Markers" prompt formatter (ZERO UrgentPulse!) */
     char pbuf[QNAV_GXT_BUF_CAP];
     st.preset = 2; st.tier_idx = 0; st.edge_arrows = 1;
-    qnav_format_native_prompt(pbuf, sizeof pbuf, &st, "Change Camera", 0u);
-    assert(strstr(pbuf, "360 Off ~INPUT_MAP~") != NULL);
-    assert(strstr(pbuf, "Top 10 ~INPUT_FRONTEND_ACCEPT~") != NULL);
+    qnav_format_native_prompt(pbuf, sizeof pbuf, &st, "Markers", 0u);
+    assert(strstr(pbuf, "360° ~INPUT_MAP~") != NULL);
+    assert(strstr(pbuf, "Top 6 ~INPUT_FRONTEND_ACCEPT~") != NULL);
     assert(strstr(pbuf, "Filter ~INPUT_SCRIPT_LT~~INPUT_SCRIPT_RT~") != NULL);
-    assert(strstr(pbuf, "Change Camera") != NULL);
+    assert(strstr(pbuf, "Markers") != NULL);
     assert(strstr(pbuf, "UrgentPulse") == NULL);
 
-    qnav_format_native_prompt(pbuf, sizeof pbuf, &st, "Change Camera", QNAV_PULSE_R2 | QNAV_PULSE_TP);
-    assert(strstr(pbuf, "~INPUT_SCRIPT_RT|UrgentPulse~") != NULL);
-    assert(strstr(pbuf, "~INPUT_MAP|UrgentPulse~") != NULL);
-    assert(strstr(pbuf, "~INPUT_SCRIPT_LT~") != NULL); /* unpressed button does not pulse */
+    qnav_format_native_prompt(pbuf, sizeof pbuf, &st, "Markers", QNAV_PULSE_R2 | QNAV_PULSE_TP);
+    assert(strstr(pbuf, "~b~Filter~s~") != NULL);
+    assert(strstr(pbuf, "~b~360°~s~") != NULL);
+    assert(strstr(pbuf, "Top 6 ~INPUT_FRONTEND_ACCEPT~") != NULL); /* unpressed does not highlight */
+    assert(strstr(pbuf, "UrgentPulse") == NULL);
+
+    /* Auto tab (no tier) omits Top N */
+    st.preset = 1; st.tier_idx = 0;
+    qnav_format_native_prompt(pbuf, sizeof pbuf, &st, "Markers", 0u);
+    assert(strstr(pbuf, "INPUT_FRONTEND_ACCEPT") == NULL);
+    assert(strstr(pbuf, "Markers") != NULL);
+
+    /* Vanilla mode omits 360° */
+    st.preset = 0; st.tier_idx = 1;
+    qnav_format_native_prompt(pbuf, sizeof pbuf, &st, "Markers", 0u);
+    assert(strstr(pbuf, "360°") == NULL);
+    assert(strstr(pbuf, "Mode ~INPUT_FRONTEND_ACCEPT~") != NULL);
+    assert(strstr(pbuf, "Markers") != NULL);
 
     free(wheel);
     free(atlas);

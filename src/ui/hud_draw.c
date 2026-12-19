@@ -254,11 +254,14 @@ static void draw_tick_ring(uint32_t *buf, uint32_t bw, uint32_t bh,
             if (r < 54.0f * sc || r > 118.0f * sc) continue;
 
             float ang = atan2f(dy, dx);
-            /* 60 fine ticks around r = 63..69 */
+            /* 60 fine ticks around r = 63..69, with 5 major ticks aligned at -90 deg + s*72 deg */
             if (r > 59.0f * sc && r < 72.0f * sc) {
-                float slot = (ang + QNAV_PI) / (2.0f * QNAV_PI) * 60.0f;
-                int si = (int)floorf(slot + 0.5f);
-                float frac = fabsf(slot - (float)si) * (2.0f * QNAV_PI / 60.0f) * r;
+                float rel_a = ang - (-QNAV_PI * 0.5f);
+                while (rel_a < 0.0f) rel_a += 2.0f * QNAV_PI;
+                while (rel_a >= 2.0f * QNAV_PI) rel_a -= 2.0f * QNAV_PI;
+                float slot = rel_a / (2.0f * QNAV_PI) * 60.0f;
+                int si = ((int)floorf(slot + 0.5f)) % 60;
+                float frac = fabsf(slot - floorf(slot + 0.5f)) * (2.0f * QNAV_PI / 60.0f) * r;
                 int major = ((si % 12) == 0);
                 float half_len = major ? 5.2f * sc : 2.6f * sc;
                 float dr = fabsf(r - r_mid);

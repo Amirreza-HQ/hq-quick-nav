@@ -585,7 +585,7 @@ struct qnav_gxt_mgr {
 static void gxt_init(struct qnav_gxt_mgr *gm) {
     memset(gm, 0, sizeof *gm);
     uint64_t vt = 0;
-    if (!rd(QNAV_GXT_BANK_BASE, &vt, 8) || vt != QNAV_GAME_BASE + QNAV_GXT_BANK_VTABLE) {
+    if (!rd(QNAV_GXT_BANK_BASE, &vt, 8) || vt != QNAV_GXT_BANK_VTABLE) {
         L("gxt: bank @ 0x%llx vt=0x%llx mismatch; native prompts disabled",
           (unsigned long long)QNAV_GXT_BANK_BASE, (unsigned long long)vt);
         return;
@@ -595,7 +595,7 @@ static void gxt_init(struct qnav_gxt_mgr *gm) {
     for (uint32_t i = 0; i < QNAV_GXT_CAM_COUNT; i++) {
         struct qnav_gxt_slot *s = &gm->slots[gm->slot_cnt++];
         uint64_t cls = 0, ptr = 0;
-        if (rd(QNAV_GXT_CAM_OBJS[i], &cls, 8) && cls == QNAV_GAME_BASE + QNAV_GXT_TXT_CLASS &&
+        if (rd(QNAV_GXT_CAM_OBJS[i], &cls, 8) && cls == QNAV_GXT_TXT_CLASS &&
             rd(QNAV_GXT_CAM_OBJS[i] + 8ULL, &ptr, 8) && ptr > 0x100000ULL) {
             memset(s->orig_text, 0, sizeof s->orig_text);
             (void)rd(ptr, s->orig_text, sizeof s->orig_text - 1);
@@ -609,7 +609,7 @@ static void gxt_init(struct qnav_gxt_mgr *gm) {
     for (uint32_t i = 0; i < QNAV_GXT_CAM2_COUNT; i++) {
         struct qnav_gxt_slot *s = &gm->slots[gm->slot_cnt++];
         uint64_t cls = 0, ptr = 0;
-        if (rd(QNAV_GXT_CAM2_OBJS[i], &cls, 8) && cls == QNAV_GAME_BASE + QNAV_GXT_TXT_CLASS &&
+        if (rd(QNAV_GXT_CAM2_OBJS[i], &cls, 8) && cls == QNAV_GXT_TXT_CLASS &&
             rd(QNAV_GXT_CAM2_OBJS[i] + 8ULL, &ptr, 8) && ptr > 0x100000ULL) {
             memset(s->orig_text, 0, sizeof s->orig_text);
             (void)rd(ptr, s->orig_text, sizeof s->orig_text - 1);

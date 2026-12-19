@@ -287,10 +287,9 @@ static int wr(uint64_t addr, const void *in, size_t len) {
 static int wr_gpu(uint64_t addr, const void *in, size_t len) {
     if (g_pid <= 0 || !in || len == 0) return 0;
     const uint8_t *p = (const uint8_t *)in;
-    for (size_t off = 0; off < len; off += 16384u) {
-        size_t chunk = (len - off < 16384u) ? (len - off) : 16384u;
-        if (kx_proc_copyin(g_pid, p + off, (intptr_t)(addr + off), chunk) != 0 &&
-            !wr(addr + off, p + off, chunk))
+    for (size_t off = 0; off < len; off += 4096u) {
+        size_t chunk = (len - off < 4096u) ? (len - off) : 4096u;
+        if (!wr(addr + off, p + off, chunk))
             return 0;
     }
     return 1;
@@ -823,6 +822,7 @@ static int install_render_hook(uint64_t *cave_rva_out) {
 }
 
 static int hud_create_tex_slot(int idx, uint32_t w, uint32_t h, uint64_t tm, uint64_t pc,
+                               const uint32_t *init_px,
                                struct qnav_tex_slot *out_s, uint32_t *fmt_out) {
     const uint64_t hud_addr = QNAV_GAME_BASE + QNAV_HUD_RVA;
 
@@ -860,12 +860,17 @@ static int hud_create_tex_slot(int idx, uint32_t w, uint32_t h, uint64_t tm, uin
           (unsigned long long)idesc.pitch, (unsigned long long)idesc.data);
         return 0;
     }
-    /* Zero initial pixels cleanly before CreateTexture uploads them */
+    /* Stage initial pixels (rasterized wheel/atlas OR zeros for hub) into RawImage CPU buffer
+     * BEFORE CreateTexture so GTA VI's native texture uploader moves all 4 MiB cleanly! */
     static uint8_t zero_row[QNAV_HUD_WHEEL_W * 4u];
-    memset(zero_row, 0, (size_t)w * 4u);
+    const size_t row_bytes = (size_t)w * 4u;
+    if (!init_px) memset(zero_row, 0, row_bytes);
     for (uint32_t r = 0; r < h; r++) {
-        if (!wr(idesc.data + (uint64_t)r * idesc.pitch, zero_row, (size_t)w * 4u)) {
-            L("hud: panel %d initial zero failed at row %u", idx, (unsigned)r);
+        const void *src = init_px
+            ? (const void *)((const uint8_t *)init_px + (size_t)r * row_bytes)
+            : (const void *)zero_row;
+        if (!wr(idesc.data + (uint64_t)r * idesc.pitch, src, row_bytes)) {
+            L("hud: panel %d initial staging write failed at row %u", idx, (unsigned)r);
             return 0;
         }
     }
@@ -1010,19 +1015,7 @@ static void hud_init(struct qnav_hud_mgr *hm, const struct qnav_cfg *cfg) {
         return;
     }
 
-    const uint32_t tw[QNAV_HUD_TEX_COUNT] = { QNAV_HUD_WHEEL_W, QNAV_HUD_ATLAS_W, QNAV_HUD_HUB_W };
-    const uint32_t th[QNAV_HUD_TEX_COUNT] = { QNAV_HUD_WHEEL_H, QNAV_HUD_ATLAS_H, QNAV_HUD_HUB_H };
-    for (int i = 0; i < (int)QNAV_HUD_TEX_COUNT; i++) {
-        uint32_t fmt = 0;
-        if (!hud_create_tex_slot(i, tw[i], th[i], tm, pc, &hm->tex[i], &fmt)) {
-            if (fmt) hm->grc_fmt = fmt;
-            L("hud: tex %d creation failed; falling back to toast", i);
-            return;
-        }
-        hm->grc_fmt = fmt;
-    }
-
-    /* Allocate pixel buffers on heap (keeps .bss tiny for elfldr) and free static ones after upload. */
+    /* Allocate dynamic hub buffer on heap (keeps .bss tiny for elfldr). */
     if (!g_hub_px) {
         g_hub_px = (uint32_t *)calloc((size_t)QNAV_HUD_HUB_W * (size_t)QNAV_HUD_HUB_H, 4u);
         if (!g_hub_px) {
@@ -1030,37 +1023,33 @@ static void hud_init(struct qnav_hud_mgr *hm, const struct qnav_cfg *cfg) {
             return;
         }
     }
-    const size_t wheel_sz = (size_t)QNAV_HUD_WHEEL_W * (size_t)QNAV_HUD_WHEEL_H * 4u;
-    const size_t atlas_sz = (size_t)QNAV_HUD_ATLAS_W * (size_t)QNAV_HUD_ATLAS_H * 4u;
-    uint32_t *wheel_px = (uint32_t *)calloc(wheel_sz / 4u, 4u);
-    uint32_t *atlas_px = (uint32_t *)calloc(atlas_sz / 4u, 4u);
-    if (!wheel_px || !atlas_px) {
-        L("hud: static texture buffer alloc failed (w=%p a=%p)", (void *)wheel_px, (void *)atlas_px);
-        free(wheel_px);
-        free(atlas_px);
-        return;
-    }
 
-    L("hud: rasterizing 1024x1024 wheel_base + atlas...");
-    qnav_hud_draw_wheel_base(wheel_px, QNAV_HUD_WHEEL_W, QNAV_HUD_WHEEL_H);
-    L("hud: uploading wheel_base (%u bytes)...", (unsigned)wheel_sz);
-    int ok_w = wr_gpu(hm->tex[0].px_mem, wheel_px, wheel_sz);
-    free(wheel_px);
-    if (!ok_w) {
-        L("hud: wheel_base GPU upload failed");
-        free(atlas_px);
-        return;
+    const uint32_t tw[QNAV_HUD_TEX_COUNT] = { QNAV_HUD_WHEEL_W, QNAV_HUD_ATLAS_W, QNAV_HUD_HUB_W };
+    const uint32_t th[QNAV_HUD_TEX_COUNT] = { QNAV_HUD_WHEEL_H, QNAV_HUD_ATLAS_H, QNAV_HUD_HUB_H };
+    for (int i = 0; i < (int)QNAV_HUD_TEX_COUNT; i++) {
+        uint32_t *init_px = NULL;
+        if (i == 0 || i == 1) {
+            init_px = (uint32_t *)calloc((size_t)tw[i] * (size_t)th[i], 4u);
+            if (!init_px) {
+                L("hud: tex %d staging buffer alloc failed", i);
+                return;
+            }
+            if (i == 0)
+                qnav_hud_draw_wheel_base(init_px, tw[i], th[i]);
+            else
+                qnav_hud_draw_atlas(init_px, tw[i], th[i]);
+        }
+        uint32_t fmt = 0;
+        int ok = hud_create_tex_slot(i, tw[i], th[i], tm, pc, init_px, &hm->tex[i], &fmt);
+        free(init_px);
+        if (!ok) {
+            if (fmt) hm->grc_fmt = fmt;
+            L("hud: tex %d creation failed; falling back to toast", i);
+            return;
+        }
+        hm->grc_fmt = fmt;
     }
-
-    qnav_hud_draw_atlas(atlas_px, QNAV_HUD_ATLAS_W, QNAV_HUD_ATLAS_H);
-    L("hud: uploading atlas (%u bytes)...", (unsigned)atlas_sz);
-    int ok_a = wr_gpu(hm->tex[1].px_mem, atlas_px, atlas_sz);
-    free(atlas_px);
-    if (!ok_a) {
-        L("hud: atlas GPU upload failed");
-        return;
-    }
-    L("hud: static 1024x1024 textures uploaded");
+    L("hud: static 1024x1024 textures uploaded natively via CreateTexture");
 
     /* Patch HAL::Flush call site 0x00913490 -> render cave */
     const unsigned char vanilla_call[5] = { 0xE8u, 0x3Bu, 0xF2u, 0xFFu, 0xFFu };

@@ -73,4 +73,4 @@ jobs:
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" --title "HQ Quick Nav $TAG" --notes "Automated CI release for $TAG" --target "$GITHUB_SHA"
           fi
-          gh release upload "$TAG" hq-quick-nav.elf "hq-quick-nav-${TAG}.elf" SHA256SUMS.txt --clobber
+          gh release upload "$TAG" hq-quick-nav.elf "hq-quick-nav-${TAG}.elf" SHA256SUMS.txt build/preview/*.png --clobber

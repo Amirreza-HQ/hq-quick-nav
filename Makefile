@@ -46,7 +46,7 @@ $(PS5_REN_H): build/ps5/render_hook.o tools/gen_cave.py
 	$(PYTHON) tools/gen_cave.py $< $@ RENDER_HOOK g_qnav_hud_sym
 
 $(TARGET): src/main.c src/klock.c src/ui/hud_draw.c src/ui/hud_draw.h src/ui/roboto_ttf.h src/klock.h src/version.h src/qnav_ctrl.h src/cave_find.h src/filters.h src/veh_db.h $(PS5_PAD_H) $(PS5_QN_H) $(PS5_REN_H)
-	$(CC) $(CFLAGS) -Isrc -Ibuild/ps5 -o $@ src/main.c src/klock.c src/ui/hud_draw.c -lm -lkernel_sys -lpthread -lkernel
+	$(CC) $(CFLAGS) -Isrc -Ibuild/ps5 -o $@ src/main.c src/klock.c src/ui/hud_draw.c -lkernel_sys -lpthread -lkernel
 
 T := build/test
 

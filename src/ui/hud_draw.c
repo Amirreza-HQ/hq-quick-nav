@@ -23,7 +23,6 @@ static const struct qnav_rgb COL_DIM       = { 108, 118, 134 };
 static const struct qnav_rgb COL_PILL_BG   = {  28,  35,  48 };
 static const struct qnav_rgb COL_EV_GREEN  = {  52, 211, 153 };
 static const struct qnav_rgb COL_PS_CROSS  = { 126, 168, 255 };
-static const struct qnav_rgb COL_OFF_RED   = { 248, 113, 113 };
 
 static const struct qnav_rgb TAB_ACCENTS[5] = {
     {  90, 215, 255 }, /* Quick + Vanilla: Ice Cyan */

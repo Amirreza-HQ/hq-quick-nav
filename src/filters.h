@@ -67,6 +67,7 @@
 #define QNAV_TAG_SMASH_GRAB       0xDE6E2C29u
 #define QNAV_TAG_SAFEHOUSE        0xFA79D23Fu
 #define QNAV_TAG_PERSONAL_VEH     0xD5287ECCu
+#define QNAV_TAG_USER_MARKER      0x25ED0947u
 #define QNAV_TAG_GOODS_FENCE      0xEB340AEAu
 #define QNAV_TAG_VEH_DROPOFF      0x464D6249u
 #define QNAV_TAG_FENCE_ALL        0x9573EE81u
@@ -258,12 +259,12 @@ static inline int qnav_blip_matches_group(const struct qnav_blip_info *b, uint32
             return qnav_is_goods_fence_blip(b);
         case QNAV_GRP_VEH_DROPOFF:
             return qnav_is_veh_dropoff_blip(b);
+        case QNAV_GRP_MAP_MARKERS:
+            return c == QNAV_CAT_USER_MARKER || qnav_blip_has_tag(b, QNAV_TAG_USER_MARKER);
         case QNAV_GRP_MAIN_ICONS:
             if (c == QNAV_CAT_SAFEHOUSE || qnav_blip_has_tag(b, QNAV_TAG_SAFEHOUSE))
                 return 1;
             if (c == QNAV_CAT_PERSONAL_VEH || qnav_blip_has_tag(b, QNAV_TAG_PERSONAL_VEH))
-                return 1;
-            if (c == QNAV_CAT_USER_MARKER)
                 return 1;
             if (c == QNAV_CAT_STORY_HUB)
                 return !qnav_is_goods_fence_blip(b) && !qnav_is_veh_dropoff_blip(b);

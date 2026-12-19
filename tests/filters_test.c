@@ -100,16 +100,23 @@ int main(void) {
     };
     ctx = (struct qnav_eval_ctx){ QNAV_VCLS_MUSCLE, 0, 0, 0 };
     int n = qnav_build_bitset(quick_items, 14, QNAV_PRESET_QUICK_VANILLA, QNAV_QT_QUICK, &cfg, &ctx, bs);
-    assert(n == 8); /* 5 main_icons + Gas(10) + ATM(14) + Gym(16) */
-    assert(bit_is_set(bs, 1) && bit_is_set(bs, 2) && bit_is_set(bs, 3) && bit_is_set(bs, 4) && bit_is_set(bs, 5));
+    assert(n == 7); /* 4 main_icons (no custom map marker) + Gas(10) + ATM(14) + Gym(16) */
+    assert(bit_is_set(bs, 1) && bit_is_set(bs, 2) && bit_is_set(bs, 3) && bit_is_set(bs, 4));
+    assert(!bit_is_set(bs, 5)); /* custom map marker OFF by default */
     assert(bit_is_set(bs, 10) && bit_is_set(bs, 14) && bit_is_set(bs, 16));
     assert(!bit_is_set(bs, 6) && !bit_is_set(bs, 7) && !bit_is_set(bs, 8) && !bit_is_set(bs, 9));
     assert(!bit_is_set(bs, 11) && !bit_is_set(bs, 12));
 
+    /* Opting in via quick_main_inc=main_icons,map_markers includes custom map markers */
+    struct qnav_cfg cfg_mk;
+    qnav_cfg_parse(&cfg_mk, "config_version=4\nquick_main_inc=main_icons,map_markers\n");
+    n = qnav_build_bitset(quick_items, 14, QNAV_PRESET_QUICK_VANILLA, QNAV_QT_QUICK, &cfg_mk, &ctx, bs);
+    assert(n == 8 && bit_is_set(bs, 5));
+
     /* EV switches Gas -> EV Charger */
     ctx = (struct qnav_eval_ctx){ QNAV_VCLS_SEDAN, 1, 0, 0 };
     n = qnav_build_bitset(quick_items, 14, QNAV_PRESET_QUICK_VANILLA, QNAV_QT_QUICK, &cfg, &ctx, bs);
-    assert(n == 8 && bit_is_set(bs, 12) && !bit_is_set(bs, 10));
+    assert(n == 7 && bit_is_set(bs, 12) && !bit_is_set(bs, 10));
 
     /* Tab 0 Tier 1 (Vanilla): pure vanilla */
     assert(qnav_is_pure_vanilla(QNAV_PRESET_QUICK_VANILLA, QNAV_QT_VANILLA) == 1);

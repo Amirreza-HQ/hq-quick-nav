@@ -167,6 +167,7 @@ enum qnav_group_id {
     QNAV_GRP_GOODS_FENCE,
     QNAV_GRP_VEH_DROPOFF,
     QNAV_GRP_MAIN_ICONS,
+    QNAV_GRP_MAP_MARKERS,
     QNAV_GRP_COUNT
 };
 
@@ -251,6 +252,7 @@ static inline const char *qnav_group_name(uint32_t gid) {
         case QNAV_GRP_GOODS_FENCE:    return "goods_fence";
         case QNAV_GRP_VEH_DROPOFF:    return "veh_dropoff";
         case QNAV_GRP_MAIN_ICONS:     return "main_icons";
+        case QNAV_GRP_MAP_MARKERS:    return "map_markers";
         default:                      return "";
     }
 }
@@ -553,11 +555,11 @@ static inline int qnav_cfg_format(char *out, size_t cap, const struct qnav_cfg *
     qnav_u32_list_format(c->gas_models, c->gas_model_cnt, gas_m, sizeof gas_m);
 
     return snprintf(out, cap,
-        "# HQ Quick Nav v0.4.0 configuration (auto-reloads on save)\n"
-        "# Rule tokens: main_icons,gas,ev,atm,gym,pay_n_spray,mod_shop,specialty_mod,\n"
-        "#   car_wash,transit,rental,food,style,guns,exploration,activities,pawn,jewelry,\n"
-        "#   smash_grab,illegal_ops,rob_purple,rob_purple_veh,stickups,goods_fence,\n"
-        "#   veh_dropoff  OR raw hex: cat:0xXXXXXXXX, style:0xXXXXXXXX, tag:0xXXXXXXXX\n"
+        "# HQ Quick Nav v0.4.1 configuration (auto-reloads on save)\n"
+        "# Rule tokens: main_icons,map_markers,gas,ev,atm,gym,pay_n_spray,mod_shop,\n"
+        "#   specialty_mod,car_wash,transit,rental,food,style,guns,exploration,\n"
+        "#   activities,pawn,jewelry,smash_grab,illegal_ops,rob_purple,rob_purple_veh,\n"
+        "#   stickups,goods_fence,veh_dropoff  OR raw hex: cat:0x..., style:0x..., tag:0x...\n"
         "config_version=%d\n"
         "default_tab=%d\n"
         "always_reset_tab=%d\n"

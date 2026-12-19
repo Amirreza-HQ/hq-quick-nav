@@ -525,9 +525,7 @@ static int wait_for_game_and_mvfg(void) {
 /* =========================================================================
  * Native In-Game GPU Radial Wheel HUD (3 pinned RGBA8 textures + 9 quads)
  * ========================================================================= */
-static uint32_t g_wheel_px[QNAV_HUD_WHEEL_W * QNAV_HUD_WHEEL_H];
-static uint32_t g_atlas_px[QNAV_HUD_ATLAS_W * QNAV_HUD_ATLAS_H];
-static uint32_t g_hub_px[QNAV_HUD_HUB_W * QNAV_HUD_HUB_H];
+static uint32_t *g_hub_px = NULL;
 
 struct qnav_tex_slot {
     uint64_t tex_ui;
@@ -1024,17 +1022,45 @@ static void hud_init(struct qnav_hud_mgr *hm, const struct qnav_cfg *cfg) {
         hm->grc_fmt = fmt;
     }
 
-    /* Render & upload STATIC wheel base (512x512) and atlas (512x512) ONCE! */
-    qnav_hud_draw_wheel_base(g_wheel_px, QNAV_HUD_WHEEL_W, QNAV_HUD_WHEEL_H);
-    if (!wr_gpu(hm->tex[0].px_mem, g_wheel_px, sizeof g_wheel_px)) {
-        L("hud: wheel_base GPU upload failed");
+    /* Allocate pixel buffers on heap (keeps .bss tiny for elfldr) and free static ones after upload. */
+    if (!g_hub_px) {
+        g_hub_px = (uint32_t *)calloc((size_t)QNAV_HUD_HUB_W * (size_t)QNAV_HUD_HUB_H, 4u);
+        if (!g_hub_px) {
+            L("hud: hub buffer alloc failed");
+            return;
+        }
+    }
+    const size_t wheel_sz = (size_t)QNAV_HUD_WHEEL_W * (size_t)QNAV_HUD_WHEEL_H * 4u;
+    const size_t atlas_sz = (size_t)QNAV_HUD_ATLAS_W * (size_t)QNAV_HUD_ATLAS_H * 4u;
+    uint32_t *wheel_px = (uint32_t *)calloc(wheel_sz / 4u, 4u);
+    uint32_t *atlas_px = (uint32_t *)calloc(atlas_sz / 4u, 4u);
+    if (!wheel_px || !atlas_px) {
+        L("hud: static texture buffer alloc failed (w=%p a=%p)", (void *)wheel_px, (void *)atlas_px);
+        free(wheel_px);
+        free(atlas_px);
         return;
     }
-    qnav_hud_draw_atlas(g_atlas_px, QNAV_HUD_ATLAS_W, QNAV_HUD_ATLAS_H);
-    if (!wr_gpu(hm->tex[1].px_mem, g_atlas_px, sizeof g_atlas_px)) {
+
+    L("hud: rasterizing 1024x1024 wheel_base + atlas...");
+    qnav_hud_draw_wheel_base(wheel_px, QNAV_HUD_WHEEL_W, QNAV_HUD_WHEEL_H);
+    L("hud: uploading wheel_base (%u bytes)...", (unsigned)wheel_sz);
+    int ok_w = wr_gpu(hm->tex[0].px_mem, wheel_px, wheel_sz);
+    free(wheel_px);
+    if (!ok_w) {
+        L("hud: wheel_base GPU upload failed");
+        free(atlas_px);
+        return;
+    }
+
+    qnav_hud_draw_atlas(atlas_px, QNAV_HUD_ATLAS_W, QNAV_HUD_ATLAS_H);
+    L("hud: uploading atlas (%u bytes)...", (unsigned)atlas_sz);
+    int ok_a = wr_gpu(hm->tex[1].px_mem, atlas_px, atlas_sz);
+    free(atlas_px);
+    if (!ok_a) {
         L("hud: atlas GPU upload failed");
         return;
     }
+    L("hud: static 1024x1024 textures uploaded");
 
     /* Patch HAL::Flush call site 0x00913490 -> render cave */
     const unsigned char vanilla_call[5] = { 0xE8u, 0x3Bu, 0xF2u, 0xFFu, 0xFFu };
@@ -1213,7 +1239,7 @@ static void *hud_anim_thread(void *arg) {
                      quads, sizeof quads);
 
             /* 2) Re-render & upload 512x512 hub ONLY when text/badges actually changed! */
-            if (hm->hub_dirty && hm->tex[2].px_mem) {
+            if (hm->hub_dirty && hm->tex[2].px_mem && g_hub_px) {
                 struct qnav_hud_state st;
                 st.preset = tgt.preset;
                 st.anim_angle = hm->anim_angle;

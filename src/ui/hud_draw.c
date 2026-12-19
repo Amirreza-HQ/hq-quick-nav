@@ -278,7 +278,7 @@ static float draw_text(uint32_t *buf, uint32_t w, uint32_t h,
         int adv = 0, lsb = 0;
         stbtt_GetCodepointHMetrics(&g_font, cp, &adv, &lsb);
         int x0, y0, x1, y1;
-        stbtt_GetCodepointBitmapBoxSubpixel(&g_font, scale, scale, x - floorf(x), 0.0f, cp, &x0, &y0, &x1, &y1);
+        stbtt_GetCodepointBitmapBoxSubpixel(&g_font, cp, scale, scale, x - floorf(x), 0.0f, &x0, &y0, &x1, &y1);
         int gw = x1 - x0, gh = y1 - y0;
         if (gw > 0 && gh > 0 && gw <= 128 && gh <= 128) {
             unsigned char gbmp[128 * 128];

@@ -19,6 +19,18 @@ static void check_premul(const uint32_t *buf, uint32_t w, uint32_t h, int *opaqu
     if (opaque_out) *opaque_out = opaque;
 }
 
+static int count_bright_text(const uint32_t *buf, uint32_t w, uint32_t h) {
+    int bright = 0;
+    for (uint32_t i = 0; i < w * h; i++) {
+        uint32_t p = buf[i];
+        uint32_t r =  p        & 0xFFu;
+        uint32_t g = (p >>  8) & 0xFFu;
+        uint32_t b = (p >> 16) & 0xFFu;
+        if (r > 180u && g > 180u && b > 180u) bright++;
+    }
+    return bright;
+}
+
 int main(void) {
     assert(qnav_hud_init_font() == 1);
 
@@ -48,12 +60,14 @@ int main(void) {
         qnav_hud_draw_bar(bar, QNAV_HUD_BAR_W, QNAV_HUD_BAR_H, &st);
         check_premul(bar, QNAV_HUD_BAR_W, QNAV_HUD_BAR_H, &opaque_bar);
         assert(opaque_bar > 50000);
+        assert(count_bright_text(bar, QNAV_HUD_BAR_W, QNAV_HUD_BAR_H) >= 400);
         /* Top-left corner outside rounded card must remain transparent */
         assert((bar[0] >> 24) == 0);
 
         qnav_hud_draw_prompts(pr, QNAV_HUD_PROMPT_W, QNAV_HUD_PROMPT_H, &st);
         check_premul(pr, QNAV_HUD_PROMPT_W, QNAV_HUD_PROMPT_H, &opaque_pr);
         assert(opaque_pr > 5000);
+        assert(count_bright_text(pr, QNAV_HUD_PROMPT_W, QNAV_HUD_PROMPT_H) >= 200);
         /* Far right unused area of prompt bar stays transparent */
         assert((pr[QNAV_HUD_PROMPT_W * 32u + (QNAV_HUD_PROMPT_W - 10u)] >> 24) == 0);
     }

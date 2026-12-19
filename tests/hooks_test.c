@@ -115,7 +115,7 @@ int main(void) {
     pad_fn ph = (pad_fn)(uintptr_t)pad_cave;
     uint8_t pdata[32];
     memset(pdata, 0, sizeof pdata);
-    g_mock_pad_btn = QNAV_BTN_R2 | QNAV_BTN_CROSS | 0x00000800u;
+    g_mock_pad_btn = QNAV_BTN_R2 | QNAV_BTN_CROSS | QNAV_BTN_TOUCHPAD | QNAV_BTN_TRIANGLE | 0x00000800u;
     g_mock_l2 = 12;
     g_mock_r2 = 220;
     assert(ph(1, pdata) == 0);
@@ -124,7 +124,7 @@ int main(void) {
     assert(ctrl->raw_r2 == 220);
     uint32_t out_btn = 0;
     memcpy(&out_btn, pdata, 4);
-    assert(out_btn == 0x00000800u);
+    assert(out_btn == (QNAV_BTN_TRIANGLE | 0x00000800u)); /* Triangle left FREE & unmasked! */
     assert(pdata[8] == 0 && pdata[9] == 0);
 
     /* 2) Mock blips */

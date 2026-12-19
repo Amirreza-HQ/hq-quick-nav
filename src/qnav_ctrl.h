@@ -57,7 +57,8 @@
 #define QNAV_BTN_R2             0x00000200u
 #define QNAV_BTN_TRIANGLE       0x00001000u
 #define QNAV_BTN_CROSS          0x00004000u
-#define QNAV_BTN_MASK_IDLE      (QNAV_BTN_L2 | QNAV_BTN_R2 | QNAV_BTN_TRIANGLE | QNAV_BTN_CROSS)
+#define QNAV_BTN_TOUCHPAD       0x00100000u /* SCE_PAD_BUTTON_TOUCH_PAD */
+#define QNAV_BTN_MASK_IDLE      (QNAV_BTN_L2 | QNAV_BTN_R2 | QNAV_BTN_CROSS | QNAV_BTN_TOUCHPAD)
 #define QNAV_TRIGGER_THRESH     40u
 
 struct qnav_filter_set {
@@ -130,7 +131,7 @@ _Static_assert(offsetof(struct qnav_filter_set, is_blacklist) == 0x10, "is_black
 /* Config rule tokens (used inside /data/hq_quick_nav/config.txt). */
 #define QNAV_MAX_RULES          24
 #define QNAV_MAX_MODEL_OVR      32
-#define QNAV_CONFIG_VER         3
+#define QNAV_CONFIG_VER         4
 
 enum qnav_rule_kind {
     QNAV_RULE_GROUP = 0,
@@ -165,6 +166,7 @@ enum qnav_group_id {
     QNAV_GRP_STICKUPS,
     QNAV_GRP_GOODS_FENCE,
     QNAV_GRP_VEH_DROPOFF,
+    QNAV_GRP_MAIN_ICONS,
     QNAV_GRP_COUNT
 };
 
@@ -181,12 +183,14 @@ struct qnav_rule_list {
 struct qnav_cfg {
     int32_t config_version;
     int32_t default_tab;
+    int32_t always_reset_tab;
     int32_t tier_counts[3];
     int32_t auto_nearby_radius_m;
     int32_t veh_dropoff_window_min;
     int32_t show_prompts;
     int32_t toast;
 
+    struct qnav_rule_list quick_main_inc;
     struct qnav_rule_list quick_inc;
     struct qnav_rule_list quick_exc;
 
@@ -246,6 +250,7 @@ static inline const char *qnav_group_name(uint32_t gid) {
         case QNAV_GRP_STICKUPS:       return "stickups";
         case QNAV_GRP_GOODS_FENCE:    return "goods_fence";
         case QNAV_GRP_VEH_DROPOFF:    return "veh_dropoff";
+        case QNAV_GRP_MAIN_ICONS:     return "main_icons";
         default:                      return "";
     }
 }
@@ -374,7 +379,8 @@ static inline void qnav_cfg_defaults(struct qnav_cfg *c) {
     if (!c) return;
     memset(c, 0, sizeof *c);
     c->config_version         = QNAV_CONFIG_VER;
-    c->default_tab            = 1; /* Quick + Vanilla */
+    c->default_tab            = 0; /* Quick + Vanilla */
+    c->always_reset_tab       = 1;
     c->tier_counts[0]         = 6;
     c->tier_counts[1]         = 10;
     c->tier_counts[2]         = 15;
@@ -383,6 +389,7 @@ static inline void qnav_cfg_defaults(struct qnav_cfg *c) {
     c->show_prompts           = 1;
     c->toast                  = 1;
 
+    qnav_rule_list_add_group(&c->quick_main_inc, QNAV_GRP_MAIN_ICONS);
     qnav_rule_list_add_group(&c->quick_inc, QNAV_GRP_GAS);
     qnav_rule_list_add_group(&c->quick_inc, QNAV_GRP_EV);
     qnav_rule_list_add_group(&c->quick_inc, QNAV_GRP_ATM);
@@ -444,7 +451,9 @@ static inline void qnav_cfg_parse(struct qnav_cfg *c, const char *text) {
                 if (strcmp(k, "config_version") == 0) {
                     c->config_version = (int32_t)strtol(val, NULL, 10);
                 } else if (strcmp(k, "default_tab") == 0) {
-                    c->default_tab = qnav_clamp_i32((int32_t)strtol(val, NULL, 10), 0, 5);
+                    c->default_tab = qnav_clamp_i32((int32_t)strtol(val, NULL, 10), 0, 4);
+                } else if (strcmp(k, "always_reset_tab") == 0) {
+                    c->always_reset_tab = strtol(val, NULL, 10) ? 1 : 0;
                 } else if (strcmp(k, "tier_counts") == 0) {
                     int t[3] = { c->tier_counts[0], c->tier_counts[1], c->tier_counts[2] };
                     int idx = 0;
@@ -471,6 +480,8 @@ static inline void qnav_cfg_parse(struct qnav_cfg *c, const char *text) {
                     c->show_prompts = strtol(val, NULL, 10) ? 1 : 0;
                 } else if (strcmp(k, "toast") == 0) {
                     c->toast = strtol(val, NULL, 10) ? 1 : 0;
+                } else if (strcmp(k, "quick_main_inc") == 0) {
+                    qnav_rule_list_parse(&c->quick_main_inc, val);
                 } else if (strcmp(k, "quick_inc") == 0) {
                     qnav_rule_list_parse(&c->quick_inc, val);
                 } else if (strcmp(k, "quick_exc") == 0) {
@@ -516,12 +527,13 @@ static inline void qnav_cfg_parse(struct qnav_cfg *c, const char *text) {
 
 static inline int qnav_cfg_format(char *out, size_t cap, const struct qnav_cfg *c) {
     if (!out || !cap || !c) return 0;
-    char q_inc[256], q_exc[256], a_cl[256], a_nb[256], a_exc[256];
+    char q_main[256], q_inc[256], q_exc[256], a_cl[256], a_nb[256], a_exc[256];
     char u_inc[256], u_exc[256], e_inc[256], e_exc[256];
     char r_a[256], r_b[256], r_c[256], r_d[256], r_al[256], r_vd[256], r_exc[256];
     char ev_m[256], gas_m[256];
 
-    qnav_rule_list_format(&c->quick_inc,        q_inc, sizeof q_inc);
+    qnav_rule_list_format(&c->quick_main_inc,   q_main, sizeof q_main);
+    qnav_rule_list_format(&c->quick_inc,        q_inc,  sizeof q_inc);
     qnav_rule_list_format(&c->quick_exc,        q_exc, sizeof q_exc);
     qnav_rule_list_format(&c->auto_closest_inc, a_cl,  sizeof a_cl);
     qnav_rule_list_format(&c->auto_nearby_inc,  a_nb,  sizeof a_nb);
@@ -541,37 +553,39 @@ static inline int qnav_cfg_format(char *out, size_t cap, const struct qnav_cfg *
     qnav_u32_list_format(c->gas_models, c->gas_model_cnt, gas_m, sizeof gas_m);
 
     return snprintf(out, cap,
-        "# HQ Quick Nav v0.3.0 configuration (auto-reloads on save)\n"
-        "# Rule tokens: gas,ev,atm,gym,pay_n_spray,mod_shop,specialty_mod,car_wash,\n"
-        "#   transit,rental,food,style,guns,exploration,activities,pawn,jewelry,\n"
+        "# HQ Quick Nav v0.4.0 configuration (auto-reloads on save)\n"
+        "# Rule tokens: main_icons,gas,ev,atm,gym,pay_n_spray,mod_shop,specialty_mod,\n"
+        "#   car_wash,transit,rental,food,style,guns,exploration,activities,pawn,jewelry,\n"
         "#   smash_grab,illegal_ops,rob_purple,rob_purple_veh,stickups,goods_fence,\n"
         "#   veh_dropoff  OR raw hex: cat:0xXXXXXXXX, style:0xXXXXXXXX, tag:0xXXXXXXXX\n"
         "config_version=%d\n"
         "default_tab=%d\n"
+        "always_reset_tab=%d\n"
         "tier_counts=%d,%d,%d\n"
         "auto_nearby_radius_m=%d\n"
         "veh_dropoff_window_min=%d\n"
         "show_prompts=%d\n"
         "toast=%d\n"
         "\n"
-        "# Tab 1: Quick + Vanilla (overlay on top of vanilla Quick Nav)\n"
+        "# Tab 0: Quick + Vanilla (X cycles Quick <-> Vanilla)\n"
+        "quick_main_inc=%s\n"
         "quick_inc=%s\n"
         "quick_exc=%s\n"
         "\n"
-        "# Tab 2: Auto & Transit (1 closest each + nearby within auto_nearby_radius_m)\n"
+        "# Tab 1: Auto & Transit (1 closest each + nearby within auto_nearby_radius_m)\n"
         "auto_closest_inc=%s\n"
         "auto_nearby_inc=%s\n"
         "auto_exc=%s\n"
         "\n"
-        "# Tab 3: Utilities (Top N closest)\n"
+        "# Tab 2: Utilities (Top N closest)\n"
         "util_inc=%s\n"
         "util_exc=%s\n"
         "\n"
-        "# Tab 4: Exploration & Activities (Top N closest)\n"
+        "# Tab 3: Exploration & Activities (Top N closest)\n"
         "expl_inc=%s\n"
         "expl_exc=%s\n"
         "\n"
-        "# Tab 5: Robberies (Tier A/B/C >=1 each, fill A+B+C, Tier D fallback, always fences)\n"
+        "# Tab 4: Robberies (Tier A/B/C >=1 each, fill A+B+C, Tier D fallback, always fences)\n"
         "rob_tier_a=%s\n"
         "rob_tier_b=%s\n"
         "rob_tier_c=%s\n"
@@ -585,12 +599,13 @@ static inline int qnav_cfg_format(char *out, size_t cap, const struct qnav_cfg *
         "gas_models=%s\n",
         (int)c->config_version,
         (int)c->default_tab,
+        (int)c->always_reset_tab,
         (int)c->tier_counts[0], (int)c->tier_counts[1], (int)c->tier_counts[2],
         (int)c->auto_nearby_radius_m,
         (int)c->veh_dropoff_window_min,
         (int)c->show_prompts,
         (int)c->toast,
-        q_inc, q_exc,
+        q_main, q_inc, q_exc,
         a_cl, a_nb, a_exc,
         u_inc, u_exc,
         e_inc, e_exc,

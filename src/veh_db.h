@@ -461,7 +461,7 @@ static inline const char *qnav_veh_class_name(uint8_t cls) {
 static inline int qnav_style_matches_veh_specialty(uint32_t style, uint8_t cls) {
     switch (cls) {
         case QNAV_VCLS_MUSCLE:
-            return style == 0x7AC08618u || style == 0xEC0FFCD0u; /* Capri Classic, Stockyard Speedshop */
+            return style == 0x7AC08618u; /* Capri Classic */
         case QNAV_VCLS_HOTROD:
             return style == 0xEC0FFCD0u || style == 0x7AC08618u; /* Stockyard Speedshop, Capri Classic */
         case QNAV_VCLS_DONK:

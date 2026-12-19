@@ -173,7 +173,7 @@ static void *http_thread(void *arg) {
         pthread_mutex_unlock(&g_stat_mx);
 
         const char *pname = (st.preset >= 0 && st.preset < QNAV_PRESET_COUNT)
-                          ? QNAV_PRESETS[st.preset].name : "Vanilla";
+                          ? QNAV_PRESETS[st.preset].name : "Quick + Vanilla";
         const char *note = st.note[0] ? st.note : "ok";
         int off = snprintf(body, sizeof body,
             "HTTP/1.0 200 OK\r\n"
@@ -300,6 +300,81 @@ static pid_t find_game_pid(int *mvfg_loader_out, int *mvfg_auto_out) {
     return pid;
 }
 
+struct qnav_persisted_state {
+    int tier[QNAV_PRESET_COUNT];
+    int edge[QNAV_PRESET_COUNT];
+};
+
+static void state_defaults(struct qnav_persisted_state *ps) {
+    for (int i = 0; i < QNAV_PRESET_COUNT; i++) {
+        ps->tier[i] = 0;
+        ps->edge[i] = (int)QNAV_PRESETS[i].def_edge;
+    }
+}
+
+static void parse_int_csv(const char *val, int *out, int n, int lo, int hi) {
+    const char *p = val;
+    for (int i = 0; i < n && *p; i++) {
+        while (*p == ' ' || *p == '\t' || *p == ',') p++;
+        if (!*p || *p == '\r' || *p == '\n' || *p == '#') break;
+        char *ep = NULL;
+        long v = strtol(p, &ep, 10);
+        if (ep == p) break;
+        if (hi > lo) out[i] = (int)qnav_clamp_i32((int32_t)v, lo, hi);
+        else out[i] = lo;
+        p = ep;
+    }
+}
+
+static void load_state(struct qnav_persisted_state *ps) {
+    state_defaults(ps);
+    FILE *f = fopen(QNAV_STATE_FILE, "r");
+    if (!f) {
+        L("state: no %s yet; using defaults", QNAV_STATE_FILE);
+        return;
+    }
+    char buf[512];
+    memset(buf, 0, sizeof buf);
+    (void)fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+
+    const char *p = buf;
+    while (*p) {
+        const char *nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - p) : strlen(p);
+        char line[128];
+        if (len >= sizeof line) len = sizeof line - 1;
+        memcpy(line, p, len);
+        line[len] = 0;
+        if (strncmp(line, "tier=", 5) == 0) {
+            parse_int_csv(line + 5, ps->tier, QNAV_PRESET_COUNT, 0, 2);
+        } else if (strncmp(line, "edge=", 5) == 0) {
+            parse_int_csv(line + 5, ps->edge, QNAV_PRESET_COUNT, 0, 1);
+        }
+        p = nl ? (nl + 1) : (p + len);
+    }
+    for (int i = 0; i < QNAV_PRESET_COUNT; i++) {
+        int tc = (int)QNAV_PRESETS[i].tier_count;
+        if (tc <= 0) ps->tier[i] = 0;
+        else if (ps->tier[i] >= tc) ps->tier[i] = 0;
+        ps->edge[i] = ps->edge[i] ? 1 : 0;
+    }
+    L("state: loaded tier=%d,%d,%d,%d,%d edge=%d,%d,%d,%d,%d",
+      ps->tier[0], ps->tier[1], ps->tier[2], ps->tier[3], ps->tier[4],
+      ps->edge[0], ps->edge[1], ps->edge[2], ps->edge[3], ps->edge[4]);
+}
+
+static void save_state(const struct qnav_persisted_state *ps) {
+    mkdir("/data/hq_quick_nav", 0777);
+    FILE *f = fopen(QNAV_STATE_FILE, "w");
+    if (!f) return;
+    fprintf(f, "tier=%d,%d,%d,%d,%d\nedge=%d,%d,%d,%d,%d\n",
+            ps->tier[0], ps->tier[1], ps->tier[2], ps->tier[3], ps->tier[4],
+            ps->edge[0], ps->edge[1], ps->edge[2], ps->edge[3], ps->edge[4]);
+    fclose(f);
+    chmod(QNAV_STATE_FILE, 0666);
+}
+
 static int write_default_cfg(struct qnav_cfg *cfg, time_t *seen_mtime) {
     mkdir("/data/hq_quick_nav", 0777);
     qnav_cfg_defaults(cfg);
@@ -338,8 +413,8 @@ static int load_or_create_cfg(struct qnav_cfg *cfg, time_t *seen_mtime, int forc
         fclose(f);
     }
 
-    if (strstr(buf, "config_version=3") == NULL) {
-        const char *bak = "/data/hq_quick_nav/config.v2.bak";
+    if (strstr(buf, "config_version=4") == NULL) {
+        const char *bak = "/data/hq_quick_nav/config.v3.bak";
         (void)unlink(bak);
         (void)rename(QNAV_CONF, bak);
         write_default_cfg(cfg, seen_mtime);
@@ -348,8 +423,8 @@ static int load_or_create_cfg(struct qnav_cfg *cfg, time_t *seen_mtime, int forc
     }
 
     qnav_cfg_parse(cfg, buf);
-    L("cfg: ver=%d def_tab=%d tiers=%d,%d,%d auto_r=%dm dropoff=%dmin prompts=%d toast=%d ev_ovr=%d gas_ovr=%d",
-      (int)cfg->config_version, (int)cfg->default_tab,
+    L("cfg: ver=%d def_tab=%d reset_tab=%d tiers=%d,%d,%d auto_r=%dm dropoff=%dmin prompts=%d toast=%d ev_ovr=%d gas_ovr=%d",
+      (int)cfg->config_version, (int)cfg->default_tab, (int)cfg->always_reset_tab,
       (int)cfg->tier_counts[0], (int)cfg->tier_counts[1], (int)cfg->tier_counts[2],
       (int)cfg->auto_nearby_radius_m, (int)cfg->veh_dropoff_window_min,
       (int)cfg->show_prompts, (int)cfg->toast,
@@ -768,7 +843,8 @@ static int scan_blips_and_build(int preset, int tier_idx, const struct qnav_cfg 
     const uint32_t per_chunk = (uint32_t)(sizeof chunk / QNAV_BLIP_STRIDE);
 
     uint64_t t_now = now_ms();
-    int need_build = (read_tags && out_bitset && preset > QNAV_PRESET_VANILLA && preset < QNAV_PRESET_COUNT);
+    int pure_van = qnav_is_pure_vanilla(preset, tier_idx);
+    int need_build = (read_tags && out_bitset && !pure_van && preset >= 0 && preset < QNAV_PRESET_COUNT);
 
     for (uint32_t start = 0; start < cap; start += per_chunk) {
         uint32_t batch = (cap - start < per_chunk) ? (cap - start) : per_chunk;
@@ -846,21 +922,25 @@ static void apply_filter_to_game(int preset, int tier_idx, int edge_arrows,
                                  struct qnav_prompt_mgr *pm, int qn_open,
                                  int *selected_out, int send_toast) {
     poll_player_vehicle(cfg, ctx);
+    int pure_van = qnav_is_pure_vanilla(preset, tier_idx);
     uint8_t bs[QNAV_BITSET_BYTES];
-    int sel = scan_blips_and_build(preset, tier_idx, cfg, ctx, 1, bs);
-    update_dropoff_active(cfg, ctx);
-    /* Re-run once only if a purple vehicle mark just activated during this exact scan. */
-    if (preset == QNAV_PRESET_ROBBERIES && ctx->veh_dropoff_active)
+    memset(bs, 0, sizeof bs);
+    int sel = 0;
+    if (!pure_van) {
         sel = scan_blips_and_build(preset, tier_idx, cfg, ctx, 1, bs);
+        update_dropoff_active(cfg, ctx);
+        if (preset == QNAV_PRESET_ROBBERIES && ctx->veh_dropoff_active)
+            sel = scan_blips_and_build(preset, tier_idx, cfg, ctx, 1, bs);
+    } else {
+        update_dropoff_active(cfg, ctx);
+    }
     if (selected_out) *selected_out = sel;
-
-    uint32_t overlay = (preset > QNAV_PRESET_VANILLA && preset < QNAV_PRESET_COUNT && QNAV_PRESETS[preset].overlay) ? 1u : 0u;
 
     /* Always write bitset + overlay + edge_arrows BEFORE flipping filter_active. */
     (void)wr(QNAV_GAME_BASE + QNAV_BITSET_RVA, bs, sizeof bs);
-    set_ctrl_u32(offsetof(struct qnav_ctrl, overlay_vanilla), overlay);
+    set_ctrl_u32(offsetof(struct qnav_ctrl, overlay_vanilla), 0u);
     set_ctrl_u32(offsetof(struct qnav_ctrl, edge_arrows), edge_arrows ? 1u : 0u);
-    set_ctrl_u32(offsetof(struct qnav_ctrl, filter_active), (qn_open && preset != QNAV_PRESET_VANILLA) ? 1u : 0u);
+    set_ctrl_u32(offsetof(struct qnav_ctrl, filter_active), (qn_open && !pure_van) ? 1u : 0u);
 
     if (qn_open && cfg->show_prompts) {
         char pbuf[QNAV_PROMPT_CAP];
@@ -869,21 +949,21 @@ static void apply_filter_to_game(int preset, int tier_idx, int edge_arrows,
     }
 
     if (send_toast && cfg->toast) {
-        if (preset == QNAV_PRESET_VANILLA) {
-            ps5_notice("HQ Quick Nav", "Filter: Vanilla (default)");
+        char line[128];
+        if (pure_van) {
+            snprintf(line, sizeof line, "Quick + Vanilla | Vanilla (default)");
+        } else if (preset == QNAV_PRESET_QUICK_VANILLA) {
+            const char *ev_tag = ctx->veh_is_ev ? " [EV]" : "";
+            snprintf(line, sizeof line, "Quick + Vanilla%s (%d) | Quick | 360: %s",
+                     ev_tag, sel, edge_arrows ? "ON" : "OFF");
+        } else if (QNAV_PRESETS[preset].tier_count == 0) {
+            snprintf(line, sizeof line, "%s (%d) | 360: %s",
+                     QNAV_PRESETS[preset].name, sel, edge_arrows ? "ON" : "OFF");
         } else {
-            char line[128];
-            const char *ev_tag = (preset == QNAV_PRESET_QUICK_VANILLA && ctx->veh_is_ev) ? " [EV]" : "";
-            if (!QNAV_PRESETS[preset].has_tiers) {
-                const char *plus = QNAV_PRESETS[preset].overlay ? "+" : "";
-                snprintf(line, sizeof line, "%s%s (%s%d) | 360: %s",
-                         QNAV_PRESETS[preset].name, ev_tag, plus, sel, edge_arrows ? "ON" : "OFF");
-            } else {
-                snprintf(line, sizeof line, "%s (%d) | Top %d | 360: %s",
-                         QNAV_PRESETS[preset].name, sel, qnav_tier_count(cfg, tier_idx), edge_arrows ? "ON" : "OFF");
-            }
-            ps5_notice("HQ Quick Nav", line);
+            snprintf(line, sizeof line, "%s (%d) | Top %d | 360: %s",
+                     QNAV_PRESETS[preset].name, sel, qnav_tier_count(cfg, tier_idx), edge_arrows ? "ON" : "OFF");
         }
+        ps5_notice("HQ Quick Nav", line);
     }
 }
 
@@ -903,11 +983,14 @@ int main(void) {
     time_t cfg_mtime = 0;
     load_or_create_cfg(&cfg, &cfg_mtime, 1);
 
+    struct qnav_persisted_state ps;
+    load_state(&ps);
+
     int preset = qnav_clamp_i32(cfg.default_tab, 0, QNAV_PRESET_COUNT - 1);
-    int tier_idx = 0;
-    int edge_arrows = (int)QNAV_PRESETS[preset].def_edge;
+    int tier_idx = ps.tier[preset];
+    int edge_arrows = ps.edge[preset];
     int selected_cnt = 0;
-    struct qnav_eval_ctx ectx = { 0, 0, 0 };
+    struct qnav_eval_ctx ectx = { 0, 0, 0, 0 };
     struct qnav_prompt_mgr pm;
     memset(&pm, 0, sizeof pm);
 
@@ -942,7 +1025,7 @@ int main(void) {
         ps5_notice("HQ Quick Nav v" QNAV_VERSION, "Active — Hold D-Pad Down + L2/R2 to filter");
 
         int prev_open = 0;
-        int prev_l2 = 0, prev_r2 = 0, prev_tri = 0, prev_cross = 0;
+        int prev_l2 = 0, prev_r2 = 0, prev_cross = 0, prev_tp = 0;
         uint64_t last_refresh_ms = 0;
         int health_ticks = 0;
         int bg_scan_ticks = 0;
@@ -976,7 +1059,7 @@ int main(void) {
 
             if (++bg_scan_ticks >= 100 && !prev_open) {
                 bg_scan_ticks = 0;
-                (void)scan_blips_and_build(QNAV_PRESET_VANILLA, 0, &cfg, &ectx, 0, NULL);
+                (void)scan_blips_and_build(QNAV_PRESET_QUICK_VANILLA, QNAV_QT_VANILLA, &cfg, &ectx, 0, NULL);
                 update_dropoff_active(&cfg, &ectx);
             }
 
@@ -996,18 +1079,23 @@ int main(void) {
 
             int l2_down    = ((ctrl.raw_buttons & QNAV_BTN_L2) != 0) || (ctrl.raw_l2 >= QNAV_TRIGGER_THRESH);
             int r2_down    = ((ctrl.raw_buttons & QNAV_BTN_R2) != 0) || (ctrl.raw_r2 >= QNAV_TRIGGER_THRESH);
-            int tri_down   = ((ctrl.raw_buttons & QNAV_BTN_TRIANGLE) != 0);
             int cross_down = ((ctrl.raw_buttons & QNAV_BTN_CROSS) != 0);
+            int tp_down    = ((ctrl.raw_buttons & QNAV_BTN_TOUCHPAD) != 0);
 
             if (is_open && !prev_open) {
                 if (qn_obj > 0x100000ULL) {
                     uint64_t sa = qn_obj + 0x10ULL;
                     (void)wr(QNAV_GAME_BASE + QNAV_CTRL_RVA + offsetof(struct qnav_ctrl, qn_state_addr), &sa, 8);
                 }
+                if (cfg.always_reset_tab) {
+                    preset = qnav_clamp_i32(cfg.default_tab, 0, QNAV_PRESET_COUNT - 1);
+                }
+                tier_idx = ps.tier[preset];
+                edge_arrows = ps.edge[preset];
                 prev_l2 = l2_down;
                 prev_r2 = r2_down;
-                prev_tri = tri_down;
                 prev_cross = cross_down;
+                prev_tp = tp_down;
                 set_ctrl_u32(offsetof(struct qnav_ctrl, mask_buttons), QNAV_BTN_MASK_IDLE);
                 apply_filter_to_game(preset, tier_idx, edge_arrows, &cfg, &ectx, &pm, 1, &selected_cnt, 0);
                 last_refresh_ms = now_ms();
@@ -1025,21 +1113,25 @@ int main(void) {
                 int changed = 0;
                 if (r2_down && !prev_r2) {
                     preset = (preset + 1) % QNAV_PRESET_COUNT;
-                    tier_idx = 0;
-                    edge_arrows = (int)QNAV_PRESETS[preset].def_edge;
+                    tier_idx = ps.tier[preset];
+                    edge_arrows = ps.edge[preset];
                     changed = 1;
                 } else if (l2_down && !prev_l2) {
                     preset = (preset + QNAV_PRESET_COUNT - 1) % QNAV_PRESET_COUNT;
-                    tier_idx = 0;
-                    edge_arrows = (int)QNAV_PRESETS[preset].def_edge;
+                    tier_idx = ps.tier[preset];
+                    edge_arrows = ps.edge[preset];
                     changed = 1;
                 }
-                if (tri_down && !prev_tri && QNAV_PRESETS[preset].has_tiers) {
-                    tier_idx = (tier_idx + 1) % QNAV_TIER_COUNT;
+                if (cross_down && !prev_cross && QNAV_PRESETS[preset].tier_count > 0) {
+                    tier_idx = (tier_idx + 1) % (int)QNAV_PRESETS[preset].tier_count;
+                    ps.tier[preset] = tier_idx;
+                    save_state(&ps);
                     changed = 1;
                 }
-                if (cross_down && !prev_cross && preset != QNAV_PRESET_VANILLA) {
+                if (tp_down && !prev_tp && !qnav_is_pure_vanilla(preset, tier_idx)) {
                     edge_arrows = edge_arrows ? 0 : 1;
+                    ps.edge[preset] = edge_arrows;
+                    save_state(&ps);
                     changed = 1;
                 }
 
@@ -1049,15 +1141,15 @@ int main(void) {
                     last_refresh_ms = t;
                     L("qn: changed preset=%d (%s) tier=%d edge=%d sel=%d",
                       preset, QNAV_PRESETS[preset].name, tier_idx, edge_arrows, selected_cnt);
-                } else if (preset != QNAV_PRESET_VANILLA && (t - last_refresh_ms >= 150ULL)) {
+                } else if (!qnav_is_pure_vanilla(preset, tier_idx) && (t - last_refresh_ms >= 150ULL)) {
                     apply_filter_to_game(preset, tier_idx, edge_arrows, &cfg, &ectx, &pm, 1, &selected_cnt, 0);
                     last_refresh_ms = t;
                 }
 
                 prev_l2 = l2_down;
                 prev_r2 = r2_down;
-                prev_tri = tri_down;
                 prev_cross = cross_down;
+                prev_tp = tp_down;
             }
             prev_open = is_open;
 

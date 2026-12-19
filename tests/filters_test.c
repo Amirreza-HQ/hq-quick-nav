@@ -68,7 +68,7 @@ int main(void) {
     char fmt[4096];
     int fn = qnav_cfg_format(fmt, sizeof fmt, &cfg);
     assert(fn > 100 && fn < (int)sizeof fmt);
-    assert(strstr(fmt, "config_version=5") != NULL);
+    assert(strstr(fmt, "config_version=6") != NULL);
     assert(strstr(fmt, "hud=1") != NULL);
     assert(strstr(fmt, "ui_pos=top_left") != NULL);
     assert(strstr(fmt, "always_reset_tab=0") != NULL);

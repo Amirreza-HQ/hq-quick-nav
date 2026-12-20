@@ -39,6 +39,16 @@ static pid_t g_pid = -1;
 static int g_mvfg_loader = 0;
 static int g_mvfg_auto = 0;
 static int g_own_ready = 0;
+static uint64_t g_own_rva = QNAV_OWN_RVA;
+
+static inline uint64_t own_pad_rva(void)    { return g_own_rva + QNAV_OWN_PAD_OFF; }
+static inline uint64_t own_qn_rva(void)     { return g_own_rva + QNAV_OWN_QN_OFF; }
+static inline uint64_t own_render_rva(void) { return g_own_rva + QNAV_OWN_RENDER_OFF; }
+static inline uint64_t own_ctrl_rva(void)   { return g_own_rva + QNAV_OWN_CTRL_OFF; }
+static inline uint64_t own_bitset_rva(void) { return g_own_rva + QNAV_OWN_BITSET_OFF; }
+static inline uint64_t own_hud_rva(void)    { return g_own_rva + QNAV_OWN_HUD_OFF; }
+static inline uint64_t own_gxt_rva(void)    { return g_own_rva + QNAV_OWN_GXT_OFF; }
+static inline uint64_t own_exec_rva(void)   { return g_own_rva + QNAV_OWN_EXEC_OFF; }
 
 /* Live vehicle & purple vehicle robbery session state */
 static uint32_t g_last_model_hash = 0;
@@ -211,7 +221,7 @@ static void *http_thread(void *arg) {
             "mvfg_ldr=%d mvfg_auto=%d pad_calls=%llu foreach_calls=%llu shown=%u hidden=%u "
             "hud_ready=%d grc_fmt=0x%x render_calls=%u quads=%u rt=%ux%u passes=%u vp_rej=%u draws=%u note=%s\n---\n",
             QNAV_VERSION, st.pid,
-            (unsigned long long)(g_own_ready ? QNAV_OWN_RVA : 0ULL),
+            (unsigned long long)(g_own_ready ? g_own_rva : 0ULL),
             st.qn_state, st.preset, pname, st.tier_idx, st.edge_arrows,
             st.selected_cnt,
             (unsigned)st.veh_hash, qnav_veh_class_name(st.veh_class),
@@ -575,8 +585,8 @@ static void cleanup_legacy_v010(void) {
 
 /* Uses kx_mdbg_copyout + kx_get_vmem_protection (NEVER kernel_proc_copyout, which
  * can silently succeed on unmapped PS5 addresses!). */
-static int own_is_mapped(void) {
-    uint64_t blk = QNAV_GAME_BASE + QNAV_OWN_RVA;
+static int own_is_mapped_at(uint64_t rva) {
+    uint64_t blk = QNAV_GAME_BASE + rva;
     for (uint32_t off = 0; off < QNAV_OWN_SZ; off += 0x4000u) {
         uint8_t b = 0;
         if (kx_mdbg_copyout(g_pid, (intptr_t)(blk + off), &b, 1) != 0)
@@ -587,35 +597,44 @@ static int own_is_mapped(void) {
     return 1;
 }
 
+static uint64_t find_zero_bss_range(uint64_t lo, uint64_t hi, uint64_t pref, size_t need) {
+    if (hi <= lo || (hi - lo) < need) return 0;
+    size_t span = (size_t)(hi - lo);
+    uint8_t *buf = (uint8_t *)malloc(span);
+    if (!buf) return 0;
+    uint64_t found = 0;
+    if (rd(QNAV_GAME_BASE + lo, buf, span)) {
+        if (pref >= lo && pref + need <= hi) {
+            size_t p = (size_t)(pref - lo);
+            int ok = 1;
+            for (size_t i = 0; i < need; i++) {
+                if (buf[p + i] != 0) { ok = 0; break; }
+            }
+            if (ok) found = pref;
+        }
+        if (!found) {
+            for (size_t off = 0; off + need <= span; off += 16u) {
+                int ok = 1;
+                for (size_t i = 0; i < need; i++) {
+                    if (buf[off + i] != 0) { ok = 0; break; }
+                }
+                if (ok) { found = lo + (uint64_t)off; break; }
+            }
+        }
+    }
+    free(buf);
+    return found;
+}
+
 static uint64_t find_free_tmp_bss(size_t need) {
-    const size_t span = (size_t)(QNAV_TMP_BSS_HI - QNAV_TMP_BSS_LO);
-    uint8_t buf[QNAV_TMP_BSS_HI - QNAV_TMP_BSS_LO];
-    if (!rd(QNAV_GAME_BASE + QNAV_TMP_BSS_LO, buf, span))
-        return 0;
-
-    if (QNAV_TMP_BSS_PREF >= QNAV_TMP_BSS_LO &&
-        QNAV_TMP_BSS_PREF + need <= QNAV_TMP_BSS_HI) {
-        size_t p = (size_t)(QNAV_TMP_BSS_PREF - QNAV_TMP_BSS_LO);
-        int ok = 1;
-        for (size_t i = 0; i < need; i++) {
-            if (buf[p + i] != 0) { ok = 0; break; }
-        }
-        if (ok) return QNAV_TMP_BSS_PREF;
-    }
-
-    for (size_t off = 0; off + need <= span; off += 16u) {
-        int ok = 1;
-        for (size_t i = 0; i < need; i++) {
-            if (buf[off + i] != 0) { ok = 0; break; }
-        }
-        if (ok) return QNAV_TMP_BSS_LO + (uint64_t)off;
-    }
-    return 0;
+    uint64_t r = find_zero_bss_range(QNAV_TMP_BSS_LO, QNAV_TMP_BSS_HI, QNAV_TMP_BSS_PREF, need);
+    if (r) return r;
+    return find_zero_bss_range(QNAV_TMP_BSS_WIDE_LO, QNAV_TMP_BSS_WIDE_HI, 0, need);
 }
 
 /* Executes fn(map_addr, map_sz, prot, map_flags, -1, 0) once on GTA VI's pad thread
  * via a tiny temporary trampoline chained onto scePadReadState GOT. */
-static int own_call_on_pad_thread(uint64_t fn, uint32_t prot, uint64_t *res_out) {
+static int own_call_on_pad_thread(uint64_t target_rva, uint64_t fn, uint32_t prot, uint64_t *res_out) {
     const uint64_t got_addr = QNAV_GAME_BASE + QNAV_PAD_GOT_RVA;
     uint64_t orig_pad = 0;
     if (!rd(got_addr, &orig_pad, 8) || !is_pad_got_resolved(orig_pad)) {
@@ -626,7 +645,7 @@ static int own_call_on_pad_thread(uint64_t fn, uint32_t prot, uint64_t *res_out)
     uint64_t req_rva = find_free_tmp_bss(sizeof(struct qnav_own_req));
     if (!req_rva) {
         L("own: no free 48-byte temporary .bss slot in 0x%llx..0x%llx",
-          (unsigned long long)QNAV_TMP_BSS_LO, (unsigned long long)QNAV_TMP_BSS_HI);
+          (unsigned long long)QNAV_TMP_BSS_WIDE_LO, (unsigned long long)QNAV_TMP_BSS_WIDE_HI);
         return 0;
     }
 
@@ -660,7 +679,7 @@ static int own_call_on_pad_thread(uint64_t fn, uint32_t prot, uint64_t *res_out)
     memset(&req, 0, sizeof req);
     req.orig_pad  = orig_pad;
     req.fn_call   = fn;
-    req.map_addr  = QNAV_GAME_BASE + QNAV_OWN_RVA;
+    req.map_addr  = QNAV_GAME_BASE + target_rva;
     req.map_res   = 0;
     req.req       = 1u;
     req.prot      = prot;
@@ -706,9 +725,10 @@ static int own_call_on_pad_thread(uint64_t fn, uint32_t prot, uint64_t *res_out)
           (unsigned long long)loader_addr);
     }
 
-    L("own: pad thread fn=0x%llx prot=%u -> state=%u res=0x%llx (%llu ms)",
-      (unsigned long long)fn, (unsigned)prot, (unsigned)state,
-      (unsigned long long)map_res, (unsigned long long)(now_ms() - t0));
+    L("own: pad thread fn=0x%llx target=0x%llx prot=%u -> state=%u res=0x%llx (%llu ms)",
+      (unsigned long long)fn, (unsigned long long)(QNAV_GAME_BASE + target_rva),
+      (unsigned)prot, (unsigned)state, (unsigned long long)map_res,
+      (unsigned long long)(now_ms() - t0));
 
     if (state != 2u) return 0;
     if (res_out) *res_out = map_res;
@@ -716,14 +736,28 @@ static int own_call_on_pad_thread(uint64_t fn, uint32_t prot, uint64_t *res_out)
 }
 
 static int own_ensure(void) {
-    uint64_t blk = QNAV_GAME_BASE + QNAV_OWN_RVA;
+    static const uint64_t OWN_CANDIDATES[] = {
+        0xE900000ULL, 0xE940000ULL, 0xE980000ULL, 0xE9C0000ULL, 0xEA00000ULL,
+        0xEB00000ULL, 0xEC00000ULL, 0xED00000ULL, 0xEE00000ULL, 0xEF00000ULL
+    };
+    const size_t n_cands = sizeof(OWN_CANDIDATES) / sizeof(OWN_CANDIDATES[0]);
     g_own_ready = 0;
 
-    if (own_is_mapped()) {
-        int mp = kx_mprotect(g_pid, (intptr_t)blk, QNAV_OWN_SZ, PROT_READ | PROT_WRITE | PROT_EXEC);
-        L("own: reattached 64 KiB RWX block @ 0x%llx (mprotect=%d)", (unsigned long long)blk, mp);
-        g_own_ready = 1;
-        return 1;
+    /* Pass 1: reattach to any already-mapped candidate carrying our QNAV control block. */
+    for (size_t i = 0; i < n_cands; i++) {
+        uint64_t rva = OWN_CANDIDATES[i];
+        if (!own_is_mapped_at(rva)) continue;
+        uint32_t magic = 0;
+        if (kx_mdbg_copyout(g_pid, (intptr_t)(QNAV_GAME_BASE + rva + QNAV_OWN_CTRL_OFF), &magic, 4) == 0 &&
+            magic == QNAV_CTRL_MAGIC) {
+            uint64_t blk = QNAV_GAME_BASE + rva;
+            int mp = kx_mprotect(g_pid, (intptr_t)blk, QNAV_OWN_SZ, PROT_READ | PROT_WRITE | PROT_EXEC);
+            g_own_rva = rva;
+            g_own_ready = 1;
+            L("own: reattached 64 KiB RWX block @ 0x%llx (RVA 0x%llx, mprotect=%d)",
+              (unsigned long long)blk, (unsigned long long)rva, mp);
+            return 1;
+        }
     }
 
     uint64_t mm = 0;
@@ -738,59 +772,78 @@ static int own_ensure(void) {
         return 0;
     }
 
-    uint64_t r = (uint64_t)-1;
-    if (!own_call_on_pad_thread(mm, PROT_READ | PROT_WRITE | PROT_EXEC, &r) || r != blk) {
-        L("own: RWX mmap returned 0x%llx; retrying RW + mprotect", (unsigned long long)r);
-        r = (uint64_t)-1;
-        if (!own_call_on_pad_thread(mm, PROT_READ | PROT_WRITE, &r) || r != blk) {
-            L("own: mmap @ 0x%llx failed (res=0x%llx)", (unsigned long long)blk, (unsigned long long)r);
-            return 0;
-        }
-    }
-
-    int mp = kx_mprotect(g_pid, (intptr_t)blk, QNAV_OWN_SZ, PROT_READ | PROT_WRITE | PROT_EXEC);
-    if (mp != 0) {
-        L("own: kernel_mprotect RWX failed (rc=%d)", mp);
-        return 0;
-    }
-
+    /* Pass 2: allocate the first free unmapped 64 KiB candidate slot. */
     static uint8_t zpage[0x4000];
     memset(zpage, 0, sizeof zpage);
-    for (uint32_t off = 0; off < QNAV_OWN_SZ; off += 0x4000u) {
-        if (kx_proc_copyin(g_pid, zpage, (intptr_t)(blk + off), sizeof zpage) != 0) {
-            L("own: page zero failed at off=0x%x", (unsigned)off);
+    static const uint8_t stub[6] = { 0xB8u, 0x51u, 0x4Eu, 0x41u, 0x56u, 0xC3u };
+
+    for (size_t i = 0; i < n_cands; i++) {
+        uint64_t rva = OWN_CANDIDATES[i];
+        uint64_t blk = QNAV_GAME_BASE + rva;
+        if (own_is_mapped_at(rva)) {
+            L("own: candidate RVA 0x%llx already mapped by another mod; skipping", (unsigned long long)rva);
+            continue;
+        }
+
+        uint64_t r = (uint64_t)-1;
+        if (!own_call_on_pad_thread(rva, mm, PROT_READ | PROT_WRITE | PROT_EXEC, &r) || r != blk) {
+            r = (uint64_t)-1;
+            if (!own_call_on_pad_thread(rva, mm, PROT_READ | PROT_WRITE, &r) || r != blk) {
+                L("own: candidate RVA 0x%llx mmap failed (res=0x%llx); trying next",
+                  (unsigned long long)rva, (unsigned long long)r);
+                continue;
+            }
+        }
+
+        int mp = kx_mprotect(g_pid, (intptr_t)blk, QNAV_OWN_SZ, PROT_READ | PROT_WRITE | PROT_EXEC);
+        if (mp != 0) {
+            L("own: candidate RVA 0x%llx mprotect RWX failed (rc=%d)", (unsigned long long)rva, mp);
             return 0;
         }
+
+        int zero_ok = 1;
+        for (uint32_t off = 0; off < QNAV_OWN_SZ; off += 0x4000u) {
+            if (kx_proc_copyin(g_pid, zpage, (intptr_t)(blk + off), sizeof zpage) != 0) {
+                L("own: page zero failed at RVA 0x%llx off=0x%x", (unsigned long long)rva, (unsigned)off);
+                zero_ok = 0;
+                break;
+            }
+        }
+        if (!zero_ok) continue;
+
+        uint32_t head = 1u, tail = 1u;
+        if (kx_mdbg_copyout(g_pid, (intptr_t)blk, &head, 4) != 0 ||
+            kx_mdbg_copyout(g_pid, (intptr_t)(blk + QNAV_OWN_SZ - 4u), &tail, 4) != 0 ||
+            head != 0u || tail != 0u) {
+            L("own: head/tail verify failed at RVA 0x%llx (head=0x%x tail=0x%x)",
+              (unsigned long long)rva, (unsigned)head, (unsigned)tail);
+            continue;
+        }
+
+        uint64_t exec_addr = blk + QNAV_OWN_EXEC_OFF;
+        if (!wr(exec_addr, stub, sizeof stub)) {
+            L("own: exec test stub write failed at RVA 0x%llx", (unsigned long long)rva);
+            continue;
+        }
+        uint64_t tr = 0;
+        int eok = own_call_on_pad_thread(rva, exec_addr, 0u, &tr);
+        uint8_t sz6[6] = { 0 };
+        (void)wr(exec_addr, sz6, sizeof sz6);
+        if (!eok || (uint32_t)tr != QNAV_CTRL_MAGIC) {
+            L("own: exec test FAILED at RVA 0x%llx (ok=%d res=0x%llx)",
+              (unsigned long long)rva, eok, (unsigned long long)tr);
+            return 0;
+        }
+
+        g_own_rva = rva;
+        g_own_ready = 1;
+        L("own: 64 KiB RWX block ready @ 0x%llx (RVA 0x%llx, exec test PASS)",
+          (unsigned long long)blk, (unsigned long long)rva);
+        return 1;
     }
 
-    uint32_t head = 1u, tail = 1u;
-    if (kx_mdbg_copyout(g_pid, (intptr_t)blk, &head, 4) != 0 ||
-        kx_mdbg_copyout(g_pid, (intptr_t)(blk + QNAV_OWN_SZ - 4u), &tail, 4) != 0 ||
-        head != 0u || tail != 0u) {
-        L("own: head/tail verify failed (head=0x%x tail=0x%x)", (unsigned)head, (unsigned)tail);
-        return 0;
-    }
-
-    /* 6-byte exec test: mov eax, 0x56414E51 ('QNAV'); ret */
-    static const uint8_t stub[6] = { 0xB8u, 0x51u, 0x4Eu, 0x41u, 0x56u, 0xC3u };
-    uint64_t exec_addr = QNAV_GAME_BASE + QNAV_OWN_EXEC_TEST_RVA;
-    if (!wr(exec_addr, stub, sizeof stub)) {
-        L("own: exec test stub write failed");
-        return 0;
-    }
-    uint64_t tr = 0;
-    int eok = own_call_on_pad_thread(exec_addr, 0u, &tr);
-    uint8_t sz6[6] = { 0 };
-    (void)wr(exec_addr, sz6, sizeof sz6);
-    if (!eok || (uint32_t)tr != QNAV_CTRL_MAGIC) {
-        L("own: exec test FAILED (ok=%d res=0x%llx)", eok, (unsigned long long)tr);
-        return 0;
-    }
-
-    L("own: 64 KiB RWX block ready @ 0x%llx (RVA 0x%llx, exec test PASS)",
-      (unsigned long long)blk, (unsigned long long)QNAV_OWN_RVA);
-    g_own_ready = 1;
-    return 1;
+    L("own: all %zu candidate own-block slots exhausted", n_cands);
+    return 0;
 }
 
 static int wait_for_game_and_mvfg(void) {
@@ -1009,7 +1062,7 @@ static void gxt_update(struct qnav_gxt_mgr *gm, int want_arm, int preset, int ti
     char buf_m[QNAV_GXT_BUF_CAP];
     qnav_format_native_prompt(buf_m, sizeof buf_m, &st, "Markers", pulse_mask);
 
-    uint64_t dst_m = QNAV_GAME_BASE + QNAV_GXT_BUF_MARKERS_RVA;
+    uint64_t dst_m = QNAV_GAME_BASE + own_gxt_rva();
     if (!gm->armed || strcmp(buf_m, gm->last_markers) != 0) {
         if (wr(dst_m, buf_m, strlen(buf_m) + 1))
             snprintf(gm->last_markers, sizeof gm->last_markers, "%s", buf_m);
@@ -1068,10 +1121,12 @@ static int hud_check_tex(int idx, uint64_t img, uint64_t tex, uint32_t exp_w, ui
     return 1;
 }
 
-static int install_render_hook(uint64_t *cave_rva_out) {
-    const uint64_t hud_addr  = QNAV_GAME_BASE + QNAV_HUD_RVA;
+static int install_render_hook(uint64_t *cave_rva_out, uint64_t *chained_flush_out) {
+    const uint64_t hud_addr  = QNAV_GAME_BASE + own_hud_rva();
+    const uint64_t ren_rva   = own_render_rva();
     const uint64_t call_addr = QNAV_FLUSH_CALL_ADDR;
     const unsigned char vanilla_call[5] = { 0xE8u, 0x3Bu, 0xF2u, 0xFFu, 0xFFu };
+    uint64_t chained_flush = QNAV_FN_HAL_FLUSH;
 
     struct qnav_hud_blk existing_hud;
     memset(&existing_hud, 0, sizeof existing_hud);
@@ -1093,28 +1148,34 @@ static int install_render_hook(uint64_t *cave_rva_out) {
               cur_call[0], cur_call[1], cur_call[2], cur_call[3], cur_call[4]);
             return 0;
         }
-        if (have_hud && existing_hud.render_cave_rva == QNAV_OWN_RENDER_RVA &&
-            cur_target == QNAV_GAME_BASE + QNAV_OWN_RENDER_RVA) {
+        if (have_hud && existing_hud.render_cave_rva == ren_rva &&
+            cur_target == QNAV_GAME_BASE + ren_rva) {
+            uint64_t prev_fn = existing_hud.fn_hal_flush ? existing_hud.fn_hal_flush : QNAV_FN_HAL_FLUSH;
             unsigned char cur_code[1024];
             if (existing_hud.version == QNAV_HUD_ABI_VER &&
                 RENDER_HOOK_LEN <= sizeof cur_code &&
-                rd(QNAV_GAME_BASE + QNAV_OWN_RENDER_RVA, cur_code, RENDER_HOOK_LEN) &&
+                rd(QNAV_GAME_BASE + ren_rva, cur_code, RENDER_HOOK_LEN) &&
                 qnav_cave_matches_multi(cur_code, RENDER_HOOK_CAVE, RENDER_HOOK_LEN,
                                         RENDER_HOOK_REL_COUNT, RENDER_HOOK_REL_OFFS, RENDER_HOOK_REL_ADDENDS,
-                                        QNAV_GAME_BASE + QNAV_OWN_RENDER_RVA, hud_addr)) {
-                if (cave_rva_out) *cave_rva_out = QNAV_OWN_RENDER_RVA;
+                                        QNAV_GAME_BASE + ren_rva, hud_addr)) {
+                if (cave_rva_out) *cave_rva_out = ren_rva;
+                if (chained_flush_out) *chained_flush_out = prev_fn;
                 L("hud: reattached own-block render cave @ 0x%llx",
-                  (unsigned long long)(QNAV_GAME_BASE + QNAV_OWN_RENDER_RVA));
+                  (unsigned long long)(QNAV_GAME_BASE + ren_rva));
                 return 1;
             }
-            L("hud: restoring old render call -> vanilla");
-            if (!wr_prot(call_addr, vanilla_call, 5)) return 0;
-            is_vanilla = 1;
+            unsigned char restore_call[5];
+            if (!qnav_encode_call_rel32(restore_call, call_addr, prev_fn))
+                memcpy(restore_call, vanilla_call, 5);
+            L("hud: restoring old render call -> 0x%llx", (unsigned long long)prev_fn);
+            if (!wr_prot(call_addr, restore_call, 5)) return 0;
+            chained_flush = prev_fn;
             usleep(50000);
         } else {
-            L("hud: flush site points to unknown target 0x%llx; refusing to overwrite",
+            /* Chain cleanly behind another mod's HAL::Flush call rel32 hook. */
+            chained_flush = cur_target;
+            L("hud: chaining HAL::Flush behind existing hook @ 0x%llx",
               (unsigned long long)cur_target);
-            return 0;
         }
     }
 
@@ -1122,9 +1183,8 @@ static int install_render_hook(uint64_t *cave_rva_out) {
         L("hud: render_hook too large for own slot (%u > 2048)", (unsigned)RENDER_HOOK_LEN);
         return 0;
     }
-    uint64_t cave_rva = QNAV_OWN_RENDER_RVA;
     unsigned char patched[1024], verify[1024];
-    uint64_t cave_addr = QNAV_GAME_BASE + cave_rva;
+    uint64_t cave_addr = QNAV_GAME_BASE + ren_rva;
     if (!qnav_patch_cave_multi(patched, RENDER_HOOK_CAVE, RENDER_HOOK_LEN,
                                RENDER_HOOK_REL_COUNT, RENDER_HOOK_REL_OFFS, RENDER_HOOK_REL_ADDENDS,
                                cave_addr, hud_addr) ||
@@ -1134,15 +1194,17 @@ static int install_render_hook(uint64_t *cave_rva_out) {
         L("hud: render cave write/verify failed @ 0x%llx", (unsigned long long)cave_addr);
         return 0;
     }
-    if (cave_rva_out) *cave_rva_out = cave_rva;
-    L("hud: installed own-block render cave @ 0x%llx (%u bytes)", (unsigned long long)cave_addr, (unsigned)RENDER_HOOK_LEN);
+    if (cave_rva_out) *cave_rva_out = ren_rva;
+    if (chained_flush_out) *chained_flush_out = chained_flush;
+    L("hud: installed own-block render cave @ 0x%llx (%u bytes, next=0x%llx)",
+      (unsigned long long)cave_addr, (unsigned)RENDER_HOOK_LEN, (unsigned long long)chained_flush);
     return 1;
 }
 
 static int hud_create_tex_slot(int idx, uint32_t w, uint32_t h, uint64_t tm, uint64_t pc,
                                const uint32_t *init_px,
                                struct qnav_tex_slot *out_s, uint32_t *fmt_out) {
-    const uint64_t hud_addr = QNAV_GAME_BASE + QNAV_HUD_RVA;
+    const uint64_t hud_addr = QNAV_GAME_BASE + own_hud_rva();
 
     /* 1) Request RawImage creation on game UI thread (qnav_hook.S) */
     uint32_t req1 = 1u, zero = 0u;
@@ -1261,8 +1323,8 @@ static void hud_init(struct qnav_hud_mgr *hm, const struct qnav_cfg *cfg, int qu
         return;
     }
 
-    const uint64_t hud_addr  = QNAV_GAME_BASE + QNAV_HUD_RVA;
-    const uint64_t ctrl_addr = QNAV_GAME_BASE + QNAV_CTRL_RVA;
+    const uint64_t hud_addr  = QNAV_GAME_BASE + own_hud_rva();
+    const uint64_t ctrl_addr = QNAV_GAME_BASE + own_ctrl_rva();
 
     /* Find Scaleform HAL_A / HAL_B and its TextureManager */
     uint64_t hal = 0, tm = 0;
@@ -1285,8 +1347,8 @@ static void hud_init(struct qnav_hud_mgr *hm, const struct qnav_cfg *cfg, int qu
         return;
     }
 
-    uint64_t render_cave_rva = 0;
-    if (!install_render_hook(&render_cave_rva)) {
+    uint64_t render_cave_rva = 0, chained_flush = QNAV_FN_HAL_FLUSH;
+    if (!install_render_hook(&render_cave_rva, &chained_flush)) {
         L("hud: render hook install failed; falling back to toast");
         return;
     }
@@ -1300,7 +1362,7 @@ static void hud_init(struct qnav_hud_mgr *hm, const struct qnav_cfg *cfg, int qu
     blk.target_hal         = hal;
     blk.fn_rawimage_create = QNAV_FN_RAWIMAGE_CREATE;
     blk.fn_tm_create_tex   = QNAV_FN_TM_CREATE_TEX;
-    blk.fn_hal_flush       = QNAV_FN_HAL_FLUSH;
+    blk.fn_hal_flush       = chained_flush;
     blk.fn_apply_blend     = QNAV_FN_APPLY_BLEND;
     blk.fn_apply_raster    = QNAV_FN_APPLY_RASTER;
     blk.fn_set_shader      = QNAV_FN_SET_SHADER;
@@ -1413,7 +1475,7 @@ static void hud_init(struct qnav_hud_mgr *hm, const struct qnav_cfg *cfg, int qu
 
 static void hud_set_enabled(int en) {
     uint32_t v = en ? 1u : 0u;
-    (void)wr(QNAV_GAME_BASE + QNAV_HUD_RVA + offsetof(struct qnav_hud_blk, ui_enabled), &v, 4);
+    (void)wr(QNAV_GAME_BASE + own_hud_rva() + offsetof(struct qnav_hud_blk, ui_enabled), &v, 4);
 }
 
 static void hud_hide_now(struct qnav_hud_mgr *hm) {
@@ -1422,7 +1484,7 @@ static void hud_hide_now(struct qnav_hud_mgr *hm) {
     hm->open_vel = 0.0f;
     struct qnav_hud_quad zero_q[QNAV_HUD_QUAD_COUNT];
     memset(zero_q, 0, sizeof zero_q);
-    (void)wr(QNAV_GAME_BASE + QNAV_HUD_RVA + offsetof(struct qnav_hud_blk, quads),
+    (void)wr(QNAV_GAME_BASE + own_hud_rva() + offsetof(struct qnav_hud_blk, quads),
              zero_q, sizeof zero_q);
 }
 
@@ -1558,7 +1620,7 @@ static void *hud_anim_thread(void *arg) {
             struct qnav_hud_quad quads[QNAV_HUD_QUAD_COUNT];
             qnav_hud_layout_wheel(quads, hm->tex[0].tex_ui, hm->tex[1].tex_ui, hm->tex[2].tex_ui,
                                   hm->open_t, hm->anim_angle, hm->snap_pulse, tgt.preset, tgt.ui_pos);
-            (void)wr(QNAV_GAME_BASE + QNAV_HUD_RVA + offsetof(struct qnav_hud_blk, quads),
+            (void)wr(QNAV_GAME_BASE + own_hud_rva() + offsetof(struct qnav_hud_blk, quads),
                      quads, sizeof quads);
         }
 
@@ -1652,10 +1714,13 @@ static void hud_stop_thread(void) {
 }
 
 static int install_hooks(void) {
-    const uint64_t ctrl_addr = QNAV_GAME_BASE + QNAV_CTRL_RVA;
+    const uint64_t ctrl_addr = QNAV_GAME_BASE + own_ctrl_rva();
+    const uint64_t pad_rva   = own_pad_rva();
+    const uint64_t qn_rva    = own_qn_rva();
     const uint64_t got_addr  = QNAV_GAME_BASE + QNAV_PAD_GOT_RVA;
     const uint64_t call_addr = QNAV_FOREACH_CALL_ADDR;
     const unsigned char vanilla_call[5] = { 0xE8u, 0xEEu, 0xD4u, 0xF8u, 0xFFu };
+    uint64_t chained_foreach = QNAV_ORIG_FOREACH_ADDR;
 
     struct qnav_ctrl ctrl;
     memset(&ctrl, 0, sizeof ctrl);
@@ -1675,15 +1740,15 @@ static int install_hooks(void) {
     int pad_reattached = 0;
     int need_pad_got_write = 1;
     uint64_t pad_cave_rva = 0;
-    if (have_existing && ctrl.pad_cave_rva == QNAV_OWN_PAD_RVA) {
+    if (have_existing && ctrl.pad_cave_rva == pad_rva) {
         unsigned char existing[512];
-        int got_points_to_cave = (cur_got == QNAV_GAME_BASE + QNAV_OWN_PAD_RVA);
+        int got_points_to_cave = (cur_got == QNAV_GAME_BASE + pad_rva);
         if (same_abi && PAD_HOOK_LEN <= sizeof existing &&
-            rd(QNAV_GAME_BASE + QNAV_OWN_PAD_RVA, existing, PAD_HOOK_LEN) &&
+            rd(QNAV_GAME_BASE + pad_rva, existing, PAD_HOOK_LEN) &&
             qnav_cave_matches_multi(existing, PAD_HOOK_CAVE, PAD_HOOK_LEN,
                                     PAD_HOOK_REL_COUNT, PAD_HOOK_REL_OFFS, PAD_HOOK_REL_ADDENDS,
-                                    QNAV_GAME_BASE + QNAV_OWN_PAD_RVA, ctrl_addr)) {
-            pad_cave_rva = QNAV_OWN_PAD_RVA;
+                                    QNAV_GAME_BASE + pad_rva, ctrl_addr)) {
+            pad_cave_rva = pad_rva;
             pad_reattached = 1;
             need_pad_got_write = !got_points_to_cave;
             if (got_points_to_cave) {
@@ -1722,35 +1787,35 @@ static int install_hooks(void) {
               cur_call[0], cur_call[1], cur_call[2], cur_call[3], cur_call[4]);
             return 0;
         }
-        if (have_existing && ctrl.qn_cave_rva == QNAV_OWN_QN_RVA &&
-            cur_target == QNAV_GAME_BASE + QNAV_OWN_QN_RVA) {
+        if (have_existing && ctrl.qn_cave_rva == qn_rva &&
+            cur_target == QNAV_GAME_BASE + qn_rva) {
+            uint64_t prev_fn = ctrl.orig_foreach ? ctrl.orig_foreach : QNAV_ORIG_FOREACH_ADDR;
             unsigned char existing[1024];
             if (same_abi && QNAV_HOOK_LEN <= sizeof existing &&
-                rd(QNAV_GAME_BASE + QNAV_OWN_QN_RVA, existing, QNAV_HOOK_LEN) &&
+                rd(QNAV_GAME_BASE + qn_rva, existing, QNAV_HOOK_LEN) &&
                 qnav_cave_matches_multi(existing, QNAV_HOOK_CAVE, QNAV_HOOK_LEN,
                                         QNAV_HOOK_REL_COUNT, QNAV_HOOK_REL_OFFS, QNAV_HOOK_REL_ADDENDS,
-                                        QNAV_GAME_BASE + QNAV_OWN_QN_RVA, ctrl_addr)) {
-                qn_cave_rva = QNAV_OWN_QN_RVA;
+                                        QNAV_GAME_BASE + qn_rva, ctrl_addr)) {
+                qn_cave_rva = qn_rva;
                 qn_reattached = 1;
+                chained_foreach = prev_fn;
                 L("hook: reattached own-block qnav cave @ 0x%llx",
                   (unsigned long long)(QNAV_GAME_BASE + qn_cave_rva));
             } else {
-                L("hook: restoring old qnav call (v%u -> v%u) -> vanilla",
-                  (unsigned)ctrl.version, (unsigned)QNAV_CTRL_ABI_VER);
-                if (!wr_prot(call_addr, vanilla_call, 5)) return 0;
-                is_vanilla_call = 1;
+                unsigned char restore_call[5];
+                if (!qnav_encode_call_rel32(restore_call, call_addr, prev_fn))
+                    memcpy(restore_call, vanilla_call, 5);
+                L("hook: restoring old qnav call (v%u -> v%u) -> 0x%llx",
+                  (unsigned)ctrl.version, (unsigned)QNAV_CTRL_ABI_VER, (unsigned long long)prev_fn);
+                if (!wr_prot(call_addr, restore_call, 5)) return 0;
+                chained_foreach = prev_fn;
                 usleep(50000);
             }
-        } else if (have_existing && !same_abi && cur_target == QNAV_GAME_BASE + QNAV_OWN_QN_RVA) {
-            L("hook: restoring prior qnav call (v%u -> v%u) -> vanilla",
-              (unsigned)ctrl.version, (unsigned)QNAV_CTRL_ABI_VER);
-            if (!wr_prot(call_addr, vanilla_call, 5)) return 0;
-            is_vanilla_call = 1;
-            usleep(50000);
         } else {
-            L("hook: call site 0x%llx points to unknown target 0x%llx; refusing to overwrite",
-              (unsigned long long)call_addr, (unsigned long long)cur_target);
-            return 0;
+            /* Chain cleanly behind another mod's ForEachBlip call rel32 hook. */
+            chained_foreach = cur_target;
+            L("hook: chaining ForEachBlip behind existing hook @ 0x%llx",
+              (unsigned long long)cur_target);
         }
     }
 
@@ -1760,7 +1825,7 @@ static int install_hooks(void) {
             L("hook: pad_hook too large for own slot (%u > 512)", (unsigned)PAD_HOOK_LEN);
             return 0;
         }
-        pad_cave_rva = QNAV_OWN_PAD_RVA;
+        pad_cave_rva = pad_rva;
         unsigned char patched[512], verify[512];
         uint64_t cave_addr = QNAV_GAME_BASE + pad_cave_rva;
         if (!qnav_patch_cave_multi(patched, PAD_HOOK_CAVE, PAD_HOOK_LEN,
@@ -1780,7 +1845,7 @@ static int install_hooks(void) {
             L("hook: qnav_hook too large for own slot (%u > 1536)", (unsigned)QNAV_HOOK_LEN);
             return 0;
         }
-        qn_cave_rva = QNAV_OWN_QN_RVA;
+        qn_cave_rva = qn_rva;
         unsigned char patched[1024], verify[1024];
         uint64_t cave_addr = QNAV_GAME_BASE + qn_cave_rva;
         if (!qnav_patch_cave_multi(patched, QNAV_HOOK_CAVE, QNAV_HOOK_LEN,
@@ -1805,7 +1870,7 @@ static int install_hooks(void) {
     fresh.version                       = QNAV_CTRL_ABI_VER;
     fresh.filter_active                 = 0u;
     fresh.edge_arrows                   = 0u;
-    fresh.orig_foreach                  = QNAV_ORIG_FOREACH_ADDR;
+    fresh.orig_foreach                  = chained_foreach;
     fresh.orig_cb                       = QNAV_ORIG_CB_ADDR;
     fresh.orig_pad                      = (!need_pad_got_write) ? ctrl.orig_pad : cur_got;
     fresh.pad_cave_rva                  = pad_cave_rva;
@@ -1854,7 +1919,7 @@ static int install_hooks(void) {
 }
 
 static void set_ctrl_u32(size_t off, uint32_t val) {
-    (void)wr(QNAV_GAME_BASE + QNAV_CTRL_RVA + off, &val, 4);
+    (void)wr(QNAV_GAME_BASE + own_ctrl_rva() + off, &val, 4);
 }
 
 static void poll_player_vehicle(const struct qnav_cfg *cfg, struct qnav_eval_ctx *ctx) {
@@ -2121,7 +2186,7 @@ static void apply_filter_to_game(int preset, int tier_idx, int edge_arrows,
     if (selected_out) *selected_out = sel;
 
     /* Always write bitset + overlay + edge_arrows BEFORE flipping filter_active. */
-    (void)wr(QNAV_GAME_BASE + QNAV_BITSET_RVA, bs, sizeof bs);
+    (void)wr(QNAV_GAME_BASE + own_bitset_rva(), bs, sizeof bs);
     set_ctrl_u32(offsetof(struct qnav_ctrl, overlay_vanilla), 0u);
     set_ctrl_u32(offsetof(struct qnav_ctrl, edge_arrows), edge_arrows ? 1u : 0u);
     set_ctrl_u32(offsetof(struct qnav_ctrl, filter_active), (qn_open && !pure_van) ? 1u : 0u);
@@ -2218,7 +2283,7 @@ int main(void) {
         memset(&gm, 0, sizeof gm);
         struct qnav_ctrl init_ctrl;
         memset(&init_ctrl, 0, sizeof init_ctrl);
-        (void)rd(QNAV_GAME_BASE + QNAV_CTRL_RVA, &init_ctrl, 0x80);
+        (void)rd(QNAV_GAME_BASE + own_ctrl_rva(), &init_ctrl, 0x80);
         if (cfg.hud_enabled && init_ctrl.foreach_calls >= 5u) {
             hud_init(&hm, &cfg, 0);
         } else if (cfg.hud_enabled) {
@@ -2276,7 +2341,7 @@ int main(void) {
                     uint64_t expected_got = QNAV_GAME_BASE + g_active_pad_cave_rva;
                     if (rd(QNAV_GAME_BASE + QNAV_PAD_GOT_RVA, &cur_got, 8) &&
                         cur_got != expected_got && is_pad_got_resolved(cur_got)) {
-                        (void)wr(QNAV_GAME_BASE + QNAV_CTRL_RVA + offsetof(struct qnav_ctrl, orig_pad),
+                        (void)wr(QNAV_GAME_BASE + own_ctrl_rva() + offsetof(struct qnav_ctrl, orig_pad),
                                  &cur_got, 8);
                         if (wr_prot(QNAV_GAME_BASE + QNAV_PAD_GOT_RVA, &expected_got, 8)) {
                             L("hook: re-chained scePadReadState GOT (orig=0x%llx)",
@@ -2310,7 +2375,7 @@ int main(void) {
 
             struct qnav_ctrl ctrl;
             memset(&ctrl, 0, sizeof ctrl);
-            int have_ctrl = rd(QNAV_GAME_BASE + QNAV_CTRL_RVA, &ctrl, 0x80) && ctrl.magic == QNAV_CTRL_MAGIC;
+            int have_ctrl = rd(QNAV_GAME_BASE + own_ctrl_rva(), &ctrl, 0x80) && ctrl.magic == QNAV_CTRL_MAGIC;
             if (!have_ctrl) {
                 usleep(200000);
                 continue;
@@ -2348,7 +2413,7 @@ int main(void) {
             if (is_open && !prev_open) {
                 if (qn_obj > 0x100000ULL) {
                     uint64_t sa = qn_obj + 0x10ULL;
-                    (void)wr(QNAV_GAME_BASE + QNAV_CTRL_RVA + offsetof(struct qnav_ctrl, qn_state_addr), &sa, 8);
+                    (void)wr(QNAV_GAME_BASE + own_ctrl_rva() + offsetof(struct qnav_ctrl, qn_state_addr), &sa, 8);
                 }
                 if (cfg.always_reset_tab) {
                     preset = qnav_clamp_i32(cfg.default_tab, 0, QNAV_PRESET_COUNT - 1);
@@ -2438,7 +2503,7 @@ int main(void) {
 
             struct qnav_hud_blk hdiag;
             const struct qnav_hud_blk *hdp = NULL;
-            if (hm.ready && rd(QNAV_GAME_BASE + QNAV_HUD_RVA, &hdiag, 0xE0u) && hdiag.magic == QNAV_HUD_MAGIC)
+            if (hm.ready && rd(QNAV_GAME_BASE + own_hud_rva(), &hdiag, 0xE0u) && hdiag.magic == QNAV_HUD_MAGIC)
                 hdp = &hdiag;
 
             update_status((int)g_pid, qn_state, preset, tier_idx, edge_arrows, selected_cnt,

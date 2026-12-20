@@ -1,7 +1,7 @@
 <h1 align="center">HQ Quick Nav</h1>
 
 <p align="center">
-  A complete rework of GTA VI's hold-D-Pad-Down Quick Navigation on PS5 — an interactive radial filter wheel with smart proximity categories, EV &amp; vehicle tracking, and native DualSense prompts.
+  Making GTA VI's hold-D-Pad-Down Quick Navigation actually useful on PS5 — a fast, clutter-free radial wheel for everyday essentials, car services, stores, exploration, and robberies.
 </p>
 
 <p align="center">
@@ -14,11 +14,10 @@
 <p align="center">
   <a href="#overview">Overview</a> &middot;
   <a href="#preview">Preview</a> &middot;
-  <a href="#the-5-filter-tabs">Filter Tabs</a> &middot;
   <a href="#controls">Controls</a> &middot;
+  <a href="#tab-details--examples">Tab Details</a> &middot;
   <a href="#installation">Installation</a> &middot;
   <a href="#configuration">Configuration</a> &middot;
-  <a href="#compatibility">Compatibility</a> &middot;
   <a href="#technical--troubleshooting">Technical</a>
 </p>
 
@@ -26,18 +25,21 @@
 
 ## Overview
 
-In the base game, holding `D-Pad Down` opens Quick Navigation so you can glance around and set a waypoint without pausing — yet it only highlights your story missions, safehouses, and nearby random clutter. Want the closest ATM, gas station, EV charger, pay 'n' spray, gun shop, pawn shop, or activity? You're sent straight back to the pause map, digging through menus every few minutes.
+GTA VI's hold-`D-Pad Down` Quick Navigation was supposed to save you from constantly pausing to check the map — instead it mostly just shows your missions, your house, and random nearby clutter. You still end up opening the pause menu and digging through filters every time you need gas, an ATM, a spray shop, or something to do nearby.
 
-**HQ Quick Nav** turns that hold-Down slow-motion overlay into a fast, living-world radar designed to keep you exploring instead of opening the map:
+**HQ Quick Nav** turns it into a feature you'll actually use every session. The **Quick** tab is a clean, everyday quality-of-life upgrade with just the essentials right in front of you, while the rest of the wheel changes how you explore the map — letting you spot activities, shops, vehicle spots, and robberies organically right in the world instead of living inside the pause menu.
 
-- **Five purpose-built radial tabs:** Switch smoothly between **Quick**, **Auto & Transit**, **Stores**, **Explore**, and **Robberies** while holding `D-Pad Down` — without leaving gameplay.
-- **Smart electric vehicle detection:** Driving (or last drove) an electric car? **Quick** automatically swaps the nearest **Gas Station** for the nearest **EV Charger** and lights up an `EV` badge on the wheel (falling back to a gas station if no charger is discovered yet).
-- **Live specialty mod shop matching:** **Auto & Transit** detects Rockstar's live specialty mod shop badge for your current vehicle class alongside the nearest standard Mod Shop and Pay 'n' Spray.
-- **Complete vehicle tracking:** **Quick** tracks your **latest driven vehicle** — whether it's Jason or Lucia's active green personal vehicle, a grey NPC car you just drove, or even a green plane/boat/helicopter. On **Auto & Transit**, press `✕` to toggle Jason & Lucia's active out-of-garage personal cars `ON` or `OFF` anytime.
-- **Only shows what you've discovered:** Never spoils hidden or undiscovered map locations — every category dynamically pulls from the blips unlocked in your current save across all chapters.
-- **Native-feeling smoked-glass HUD:** Built with a standalone GPU-rendered 1024×1024 translucent radial wheel (`HQ UI`), critically-damped spring animations, crisp vector icons, and native bottom-right DualSense button prompts. Exact `1×` render-pass deduplication keeps it rock-solid with zero flashing or double-blending.
-- **Persistent preferences & hot-reload:** Per-tab mode tiers (`Enhanced`/`Game Default`, `Cars ON/OFF`, `Top 6/10/15`) and `360°` edge arrows save automatically across PS5 restarts. Send it before or during gameplay — updating to a newer `.elf` hands over cleanly without restarting GTA VI.
-- **Zero `.text` / `.bss` footprint:** Runs inside its own dedicated 64 KiB RWX memory block (`0xE900000`), designed from the ground up to coexist cleanly alongside **`VI-Patch`**, **`ps5-mvfg`**, **`HQ Cash Control`**, **`HQ Radio`**, **`ViceTuner`**, **`LPZ-Framegen`**, and more.
+Built to run cleanly alongside **other GTA VI PS5 mods and payloads** — including **`VI-Patch`**, **`ps5-mvfg`**, **`ViceTuner`**, **`LPZ-Framegen`**, **`HQ Cash Control`**, **`HQ Radio`**, mod menus, and future payloads. It allocates its own memory block dynamically (leaving **0 permanent bytes** in `eboot.bin`'s `.text` or `.bss`), chains hooks automatically (`scePadReadState`, `ForEachBlip`, `HAL::Flush`), and works with zero payload ordering.
+
+### The 5 tabs at a glance
+
+- **Quick** — Your clean daily view: story/safehouse icons, your last-driven ride (even stolen grey NPC cars, planes, or boats), plus the closest ATM, gym, and gas station — or an EV charger if you're driving electric. Press `✕` anytime to flip back to the game's default view.
+- **Auto & Transit** — Closest Pay 'n' Spray, Mod Shop, and your car's matching specialty shop, plus nearby car washes, transit, and rentals. Press `✕` to keep Jason & Lucia's active personal cars pinned here too.
+- **Stores** — Closest food, clothing, and gun shops in one spot (`Top 6 / 10 / 15` via `✕`).
+- **Explore** — Closest discoveries and activities right around you, so you can actually roam the city off the pause menu (`Top 6 / 10 / 15` via `✕`).
+- **Robberies** — Smart priority pick that surfaces higher-tier jobs first instead of drowning you in corner stores, always keeps your closest unlocked fence handy, and even adds the active vehicle drop-off when one's live (`Top 6 / 10 / 15` via `✕`).
+
+Everything stays strictly limited to what you've already discovered in your save, rendered through a translucent smoked-glass radial wheel with native DualSense prompts, `360°` off-screen arrows, and saved per-tab preferences that stick across restarts.
 
 ---
 
@@ -45,60 +47,88 @@ In the base game, holding `D-Pad Down` opens Quick Navigation so you can glance 
 
 > *Gameplay demo clip and live PS5 screenshots coming shortly!*
 
-In the meantime, each tagged release on the [Releases page](https://github.com/Amirreza-HQ/hq-quick-nav/releases/latest) includes rendered previews of the 1024×1024 translucent smoked-glass radial wheel (`wheel_quick`, `wheel_auto`, `wheel_stores`, `wheel_explore`, and `wheel_robberies`).
-
----
-
-## The 5 Filter Tabs
-
-Whenever you hold `D-Pad Down`, **Quick** always opens first *(configurable via `always_reset_tab`)*, and any **marked GPS destination or waypoint** stays visible across every tab.
-
-### 1. **Quick** *(Vice Pink)*
-Your clutter-free everyday hub — removes noisy dim/bright background icons and surfaces only what you actually need right now.
-- **Enhanced mode *(default)*:** Main story/safehouse icons **+** your **latest driven vehicle** *(green personal car/plane/boat or grey NPC car)* **+** the single closest **Gas Station** *(or **EV Charger** when driving an electric vehicle!)*, **ATM**, and **Gym**.
-- **Game Default mode:** Press `✕` on **Quick** to flip cleanly to the game's untouched default Quick Nav behavior anytime.
-- *Example:* You just wrapped up a shootout in a stolen grey sedan with low cash and low fuel — hold `D-Pad Down` and immediately ping the nearest ATM, gas station, and see exactly where your car is parked.
-
-### 2. **Auto & Transit** *(Electric Cyan)*
-Everything for your ride and getting across the map without opening menus.
-- **Always shows the 1 closest:** **Pay 'n' Spray**, **Mod Shop**, and **Specialty Mod Shop** matched to your current or last-driven vehicle class *(via Rockstar's live blue specialty tag, with a built-in fallback table)*.
-- **Also shows nearby (within `300m` by default):** **Car Washes**, **Public Transit** *(Bus, Train, Ferry)*, and **Rentals**.
-- **Personal cars toggle (`✕`):** Toggle `CARS ON` / `CARS OFF` to keep Jason & Lucia's active out-of-garage green personal vehicles visible even if you've been driving an NPC car.
-- *Example:* Wrecked your car downtown? Hold `D-Pad Down`, tap `R2` once, and mark the closest Pay 'n' Spray — or see if a train station or rental spot is within a quick walk.
-
-### 3. **Stores** *(Emerald Mint)*
-All everyday shopping & gear in one clean list — combines the pause map's **Food & Drinks** *(excluding gas stations, car washes, and rentals)*, **Style**, and **Ammunition & Guns**.
-- Press `✕` to cycle between **`Top 6`**, **`Top 10`**, and **`Top 15`** closest stores.
-- *Example:* Need ammo and a quick bite before a heist? Tap `R2` twice to scan the 6 closest spots around you, or bump to `Top 15` to plan a loop across the neighborhood.
-
-### 4. **Explore** *(Warm Gold)*
-Turns holding `D-Pad Down` into an organic discovery compass — combines **Exploration** *(excluding Pawn Shops)* and **Activities** *(races, shooting ranges, and more)*.
-- Press `✕` to cycle between **`Top 6`**, **`Top 10`**, and **`Top 15`** closest spots.
-- *Example:* Cruising a new district with nothing specific planned? Hold `D-Pad Down`, switch to **Explore**, turn `360° ON` with the Touchpad, and follow whatever nearby activity or landmark catches your eye.
-
-### 5. **Robberies** *(Crimson Coral)*
-Smart priority scoring instead of drowning you in corner-store stick-ups — press `✕` to cycle **`Top 6`**, **`Top 10`**, and **`Top 15`**:
-1. **Guarantees ≥1 closest** from each available higher tier: **Purple story/vehicle robberies**, **Yellow illegal ops**, and **Green smash 'n' grabs** *(pawn shops, jewelry stores, etc.)*.
-2. **Fills remaining slots** with the closest unpicked targets from those top three tiers.
-3. **Falls back to Stick-Ups** *(convenience stores)* **only** if you haven't discovered enough higher-tier jobs to fill the count.
-4. **Always includes the closest Goods Fence** *(works universally with all fences you unlock across every chapter, on top of the tier count)*.
-5. **Vehicle Drop-Off:** Automatically adds the closest **Vehicle Drop-Off** for `40 minutes` *(configurable)* after you mark a purple vehicle robbery mission.
-- *Example:* Looking for your next score? Switch to **Robberies** — you instantly get a balanced mix of high-value jobs nearby plus your nearest fence ready to offload loot when you're done.
+Each tagged release on the [Releases page](https://github.com/Amirreza-HQ/hq-quick-nav/releases/latest) also includes rendered preview images of the 1024×1024 radial wheel.
 
 ---
 
 ## Controls
 
-All controls activate **only while holding `D-Pad Down`** and leave normal gameplay untouched the moment you let go.
+All bindings activate **only while holding `D-Pad Down`** and leave normal gameplay untouched when you let go.
 
 | Button | Action | Notes |
 | :--- | :--- | :--- |
 | **`D-Pad Down` *(hold)*** | Open Quick Nav | Always opens on **Quick** *(configurable)* |
 | **`L2` / `R2`** | Switch filter tab | Cycles `Quick` ↔ `Auto & Transit` ↔ `Stores` ↔ `Explore` ↔ `Robberies` |
 | **`✕` *(Cross)*** | Toggle mode / count | `Enhanced` ↔ `Game Default` (**Quick**) · `CARS ON/OFF` (**Auto**) · `Top 6/10/15` (**Stores/Explore/Robberies**) — *saved permanently* |
-| **`Touchpad` *(click)*** | Toggle `360°` edge arrows | `ON` keeps off-screen markers tucked at screen edges; `OFF` shows only what's in view — *saved permanently* |
+| **`Touchpad` *(click)*** | Toggle `360°` edge arrows | Keeps off-screen markers tucked at screen edges (`ON`) or only what's in view (`OFF`) — *saved permanently* |
 | **`L1` / `R1`** | Cycle highlighted marker | Native GTA VI control |
-| **`R3`** | Set GPS destination | Native GTA VI control — marked targets remain visible across all tabs |
+| **`R3`** | Set GPS destination | Native GTA VI control — marked targets stay visible across every tab |
+
+---
+
+## Tab Details & Examples
+
+Whenever you hold `D-Pad Down`, **Quick** opens first *(configurable via `always_reset_tab`)*, and any marked GPS destination or waypoint stays visible on every tab.
+
+<details>
+<summary><strong>1. Quick — Everyday essentials without the clutter</strong></summary>
+
+<br>
+
+- **Enhanced mode *(default)*:** Main story/safehouse icons **+** your **latest driven vehicle** *(green personal car/plane/boat or grey NPC car)* **+** the single closest **Gas Station** *(or **EV Charger** when you're driving electric — falling back to gas if none is discovered)*, **ATM**, and **Gym**.
+- **Game Default mode:** Press `✕` to flip cleanly to the game's untouched Quick Nav anytime.
+- *Example:* Finished a chaotic run in a random grey sedan with no cash and low fuel? Hold `D-Pad Down` — your car, the closest ATM, and the closest gas station are right there in one glance.
+
+</details>
+
+<details>
+<summary><strong>2. Auto &amp; Transit — Car services, transit &amp; personal rides</strong></summary>
+
+<br>
+
+- **Always shows the 1 closest:** **Pay 'n' Spray**, **Mod Shop**, and **Specialty Mod Shop** matched to your current or last-driven vehicle class *(live Rockstar specialty tag, with a built-in fallback table)*.
+- **Also shows nearby (within `300m` by default):** **Car Washes**, **Public Transit** *(Bus, Train, Ferry)*, and **Rentals**.
+- **Personal cars toggle (`✕`):** Flip `CARS ON` / `CARS OFF` to keep Jason & Lucia's active out-of-garage personal vehicles visible even after driving an NPC car.
+- *Example:* Wrecked your ride downtown? Hold `D-Pad Down`, tap `R2` once, and ping the closest Pay 'n' Spray — or grab the nearest train station or rental nearby.
+
+</details>
+
+<details>
+<summary><strong>3. Stores — Food, style &amp; gear in one tap</strong></summary>
+
+<br>
+
+- Combines the pause map's **Food & Drinks** *(excluding gas stations, car washes, and rentals)*, **Style**, and **Ammunition & Guns**.
+- Press `✕` to cycle between **`Top 6`**, **`Top 10`**, and **`Top 15`** closest stores.
+- *Example:* Stocking up before a job? Tap `R2` twice for the 6 closest spots around you, or bump up to `Top 15` to see the whole block.
+
+</details>
+
+<details>
+<summary><strong>4. Explore — Roam the world instead of the map</strong></summary>
+
+<br>
+
+- Combines **Exploration** *(excluding Pawn Shops)* and **Activities** *(races, shooting ranges, and more)*.
+- Press `✕` to cycle between **`Top 6`**, **`Top 10`**, and **`Top 15`** closest spots.
+- *Example:* Cruising a new neighborhood? Switch to **Explore**, flip `360° ON` with the Touchpad, and head toward whatever nearby landmark or activity catches your eye.
+
+</details>
+
+<details>
+<summary><strong>5. Robberies — Priority targets, fences &amp; drop-offs</strong></summary>
+
+<br>
+
+- Press `✕` to cycle **`Top 6`**, **`Top 10`**, and **`Top 15`**:
+  1. Guarantees ≥1 closest from each available higher tier: **Purple story/vehicle robberies**, **Yellow illegal ops**, and **Green smash 'n' grabs** *(pawn shops, jewelry stores, etc.)*.
+  2. Fills remaining slots with the closest unpicked targets from those top three tiers.
+  3. Falls back to **Stick-Ups** *(convenience stores)* only if higher tiers can't fill the count.
+  4. Always includes the closest unlocked **Goods Fence** across all chapters (on top of the tier count).
+  5. Automatically includes the closest **Vehicle Drop-Off** for `40 minutes` *(configurable)* after marking a purple vehicle robbery mission.
+- *Example:* Looking for your next score? You immediately get a balanced mix of high-value jobs plus your nearest fence ready when you're done.
+
+</details>
 
 ---
 
@@ -108,13 +138,15 @@ All controls activate **only while holding `D-Pad Down`** and leave normal gamep
 
 1. Download **`hq-quick-nav.elf`** from the [latest release](https://github.com/Amirreza-HQ/hq-quick-nav/releases/latest).
 2. Send it to your PS5 using **Payload Manager** (`http://<PS5-IP>:8084` — upload and launch) or any payload sender via **`elfldr`** on port `9021`.
-3. Launch it **either before starting GTA VI or while already in-game**. It waits quietly for gameplay to initialize and automatically starts the wheel HUD and native prompts. Sending a newer `.elf` replaces the running instance cleanly with zero game restart required.
+3. Launch it **either before starting GTA VI or while already in-game**. It waits quietly for gameplay to initialize and brings up the wheel HUD and prompts automatically. Sending a newer `.elf` replaces the running instance cleanly without restarting the game.
+
+*Upgrading from an older `v0.10.x` build?* `v1.0.0` automatically restores legacy hooks, clears old `.bss` slots, and migrates into its own dynamic memory block.
 
 ---
 
 ## Configuration
 
-On first launch the payload creates **`/data/hq_quick_nav/config.txt`**. Edits reload automatically the next time Quick Nav refreshes — no restart needed. Your per-tab `✕` and `360°` toggles are stored separately in **`/data/hq_quick_nav/state.txt`**.
+On first launch the payload creates **`/data/hq_quick_nav/config.txt`**. Edits reload automatically on the next refresh — no restart needed. Your per-tab `✕` and `360°` toggles are stored in **`/data/hq_quick_nav/state.txt`**.
 
 ```ini
 # HQ Quick Nav v1.0.0 configuration (auto-reloads on save)
@@ -177,28 +209,12 @@ gas_models=none
 
 ---
 
-## Compatibility
-
-HQ Quick Nav `v1.0.0` is built to run peacefully alongside the rest of the PS5 GTA VI modding ecosystem:
-
-| Mod / Payload | Compatibility | Notes |
-| :--- | :---: | :--- |
-| **`VI-Patch`** | ✅ Compatible | Zero `.text`/`.bss` overlap — `VI-Patch` uses `0xE800000`, HQ Quick Nav uses `0xE900000` |
-| **`ps5-mvfg`** | ✅ Compatible | Automatically detects & waits for `ps5-mvfg` init before chaining `scePadReadState` |
-| **`HQ Cash Control`** | ✅ Compatible | Separate ports (`:9198`/`:9199` vs `:9196`/`:9197`), separate GXT2 prompt slots |
-| **`HQ Radio`** | ✅ Compatible | Zero shared hooks, memory blocks, or ports |
-| **`ViceTuner` / `LPZ-Framegen` / `vice-mod-menu-ps5`** | ✅ Compatible | Zero permanent bytes left inside the crowded `0x8F69300..0x8F6C000` `.text` cave tail |
-
-*Upgrading from an older `v0.10.x` build?* HQ Quick Nav `v1.0.0` automatically detects legacy `.bss` hooks via its magic signature, restores them cleanly, clears old slots, and migrates to `0xE900000`.
-
----
-
 ## Technical & Troubleshooting
 
 <details>
 <summary><strong>Status page &amp; log files</strong></summary>
 
-- Open **`http://<PS5-IP>:9198/`** from any browser on your local network while the payload is running to inspect attachment state, `own_rva=0xE900000`, active tab/mode, live vehicle class & EV status, `pad_calls`, `foreach_calls`, HUD render metrics (`vp_rej` / `draws`), and session logs.
+- Open **`http://<PS5-IP>:9198/`** from any browser on your local network while the payload is running to inspect attachment state, dynamically chosen `own_rva`, active tab/mode, live vehicle class & EV status, `pad_calls`, `foreach_calls`, HUD render metrics (`vp_rej` / `draws`), and session logs.
 - Logs are written to **`/data/hq_quick_nav.log`**, with the previous run rotated to **`/data/hq_quick_nav.prev.log`**.
 
 </details>
@@ -221,10 +237,10 @@ make
 <details>
 <summary><strong>Under the hood</strong></summary>
 
-1. **Dedicated 64 KiB RWX own block (`src/cave/own_loader.S`, `0xE900000`):** Chains a tiny one-shot System V trampoline onto `scePadReadState` GOT for ~16 ms so the game's own pad thread maps `0xE900000..0xE910000` via `libkernel` `mmap(MAP_FIXED|MAP_EXCL)` and runs a 6-byte exec verification stub. Restores GOT and zeroes all temporary bytes immediately, leaving **0 permanent bytes** in `eboot.bin`'s `.text` or `.bss`.
-2. **Self-healing GOT chaining (`src/cave/pad_hook.S`):** Waits for resolved `.sprx` or valid cave/own-block pointers (ignoring unresolved PLT lazy-binding stubs) and runs a live watchdog in case `rtld` refreshes the GOT slot during cold boot.
-3. **Quick Nav blip interception (`src/cave/qnav_hook.S`):** Hooks `0x090DB83D` (`ForEachBlip` Quick Nav layer) to swap in the live 416-byte bitset while preserving marked destinations, waypoints, and vanilla struct fields on restore.
-4. **Native GPU radial HUD (`src/cave/render_hook.S`, `src/ui/hq_ui.c`, `src/ui/hud_draw.c`):** Hooks `HAL::Flush` (`0x00913490`) with strict viewport/scissor checks on `grc_ctx` and render-thread epoch deduplication (`1.00×` draw per frame). Static `1024×1024` wheel/atlas textures upload natively via `RawImage`, while a 125 Hz spring-physics thread and async `512×512` hub worker keep tab switching lag-free.
+1. **Dynamic 64 KiB RWX own block (`src/cave/own_loader.S`):** Chains a tiny one-shot System V trampoline onto `scePadReadState` GOT for ~16 ms so the game's pad thread probes free slots (`0xE900000`–`0xEF00000`), maps a dedicated 64 KiB block via `libkernel` `mmap(MAP_FIXED|MAP_EXCL)`, and verifies execution before restoring the GOT and zeroing all temporary bytes — leaving **0 permanent bytes** in `eboot.bin`'s `.text` or `.bss`.
+2. **Resilient multi-mod hook chaining (`src/cave/pad_hook.S`, `src/main.c`):** Chains cleanly on `scePadReadState` GOT (with cold-boot lazy-stub rejection and a live watchdog), `ForEachBlip` (`0x090DB83D`), and `HAL::Flush` (`0x00913490`), preserving any underlying hooks across ABI upgrades.
+3. **Clean Quick Nav blip filtering (`src/cave/qnav_hook.S`):** Intercepts Quick Nav layer `0xC06E0B70` with a 416-byte bitset while always preserving marked destinations and waypoints, skipping the player blip (`0x9671E988`) and internal `p68 == NULL` blips (returning `0` so iteration continues cleanly), and restoring vanilla struct fields untouched.
+4. **Native GPU radial HUD (`src/cave/render_hook.S`, `src/ui/hq_ui.c`, `src/ui/hud_draw.c`):** Strict `grc_ctx` viewport/scissor checks with render-thread epoch deduplication (`1.00×` draw per frame), native `RawImage` upload for static `1024×1024` textures, a 125 Hz spring-physics thread, and an async `512×512` hub worker.
 5. **DualSense GXT2 prompt patching (`src/main.c`):** Updates the verified `"Markers"` text objects only while holding `D-Pad Down` and restores original string pointers immediately on release or exit.
 
 </details>

@@ -50,15 +50,15 @@ struct mock_ctx {
     struct qnav_filter_set *filter_ptr;
 };
 
-static struct mock_blip g_blips[6];
-static struct mock_p68  g_p68[5];
+static struct mock_blip g_blips[8];
+static struct mock_p68  g_p68[6];
 static uint32_t g_filter_cats[1] = { 0xFC265F46u }; /* Mission cat */
 static struct qnav_filter_set g_orig_filter = { 1, 1, 0ULL, 0, {0} };
 static int32_t g_mock_qn_state = 0;
 
-static uint8_t  g_seen_b64[6];
-static float    g_seen_f5c[6];
-static int32_t  g_seen_i94[6];
+static uint8_t  g_seen_b64[8];
+static float    g_seen_f5c[8];
+static int32_t  g_seen_i94[8];
 static int      g_cb_calls = 0;
 static struct qnav_filter_set *g_seen_filter = NULL;
 
@@ -71,15 +71,17 @@ static uint8_t mock_orig_cb(void *ctx, void *blip) {
     g_seen_f5c[slot] = b->p68 ? b->p68->f5c : -1.0f;
     g_seen_i94[slot] = b->i94;
     g_cb_calls++;
-    return 1;
+    return 0; /* real ForEachBlip: 0 = continue, 1 = stop */
 }
 
 typedef uint8_t (*cb_fn)(void *, void *);
 static void mock_orig_foreach(void *mgr, void *ctx, cb_fn cb, uint32_t layer) {
     (void)mgr;
     (void)layer;
-    for (int i = 0; i < 6; i++)
-        cb(ctx, &g_blips[i]);
+    for (int i = 0; i < 8; i++) {
+        if (cb(ctx, &g_blips[i]) == 1)
+            break;
+    }
 }
 
 /* Mock Scaleform HAL & GPU draw callbacks for render_hook.S + texture IPC tests. */
@@ -423,6 +425,7 @@ int main(void) {
     g_p68[2].f5c = 0.2f; g_p68[2].b64 = 16; /* OOB idx=3500 (not in whitelist) */
     g_p68[3].f5c = 1.0f; g_p68[3].b64 = 0;  /* Marked Destination idx=29 */
     g_p68[4].f5c = 1.0f; g_p68[4].b64 = 0;  /* Waypoint idx=40 */
+    g_p68[5].f5c = 1.0f; g_p68[5].b64 = 0;  /* Player blip (with non-null p68) idx=1 */
 
     g_blips[0].p68 = &g_p68[0]; g_blips[0].i94 = -25;  g_blips[0].cat = 0x52262ADBu; g_blips[0].handle = (993u << 8) | 0u;
     g_blips[1].p68 = &g_p68[1]; g_blips[1].i94 = -100; g_blips[1].cat = 0xFC265F46u; g_blips[1].handle = (15u << 8) | 1u;
@@ -430,6 +433,8 @@ int main(void) {
     g_blips[3].p68 = &g_p68[2]; g_blips[3].i94 = -25;  g_blips[3].cat = 0x3DDBBB72u; g_blips[3].handle = (3500u << 8) | 3u;
     g_blips[4].p68 = &g_p68[3]; g_blips[4].i94 = -100; g_blips[4].cat = QNAV_CAT_MARKED_DEST; g_blips[4].handle = (29u << 8) | 4u;
     g_blips[5].p68 = &g_p68[4]; g_blips[5].i94 = -100; g_blips[5].cat = QNAV_CAT_WAYPOINT;    g_blips[5].handle = (40u << 8) | 5u;
+    g_blips[6].p68 = NULL;      g_blips[6].i94 = -100; g_blips[6].cat = QNAV_CAT_PLAYER;      g_blips[6].handle = (0u << 8) | 6u;
+    g_blips[7].p68 = &g_p68[5]; g_blips[7].i94 = -100; g_blips[7].cat = QNAV_CAT_PLAYER;      g_blips[7].handle = (1u << 8) | 7u;
 
     typedef void (*foreach_fn)(void *, void *, cb_fn, uint32_t);
     foreach_fn qh = (foreach_fn)(uintptr_t)qn_cave;
@@ -437,31 +442,36 @@ int main(void) {
 
     /* 3) state == 0 passes straight through untouched */
     ctrl->allowed_bitset[993u >> 3] |= (uint8_t)(1u << (993u & 7u));
+    ctrl->allowed_bitset[1u >> 3]   |= (uint8_t)(1u << (1u & 7u)); /* even if allowed, Player MUST be skipped! */
     ctrl->edge_arrows = 1;
     ctrl->overlay_vanilla = 0;
     ctrl->filter_active = 1;
     g_mock_qn_state = 0;
     g_cb_calls = 0;
     qh(NULL, &ctx, mock_orig_cb, QNAV_LAYER_QUICKNAV);
-    assert(g_cb_calls == 6);
+    assert(g_cb_calls == 8);
     assert(g_seen_filter == &g_orig_filter);
     assert(g_seen_b64[0] == 16 && g_seen_b64[1] == 0);
     assert(ctrl->shown_calls == 0 && ctrl->hidden_calls == 0);
 
-    /* 4) Exclusive mode (overlay_vanilla == 0): ATM shown (-100), Mission hidden, Marked & Waypoint preserved */
+    /* 4) Exclusive mode (overlay_vanilla == 0): ATM shown (-100), Mission hidden, Marked & Waypoint preserved,
+     *    p68==NULL (slot 2) and Player blips (slots 6, 7) completely SKIPPED without calling orig_cb! */
+    memset(g_seen_b64, 0xAA, sizeof g_seen_b64);
     g_mock_qn_state = 4;
     g_cb_calls = 0;
     qh(NULL, &ctx, mock_orig_cb, QNAV_LAYER_QUICKNAV);
-    assert(g_cb_calls == 6);
+    assert(g_cb_calls == 5);
     assert(g_seen_filter == &ctrl->allow_all_filter);
     assert(ctx.filter_ptr == &g_orig_filter);
     assert(ctrl->saved_filter_ptr == 0);
     assert(g_seen_b64[0] == 0 && g_seen_f5c[0] == 1.0f && g_seen_i94[0] == -100);
     assert(g_seen_b64[1] == 16);
-    assert(g_seen_b64[2] == 255);
+    assert(g_seen_b64[2] == 0xAA); /* p68 == NULL skipped */
     assert(g_seen_b64[3] == 16);
     assert(g_seen_b64[4] == 0 && g_seen_i94[4] == -100);
     assert(g_seen_b64[5] == 0 && g_seen_i94[5] == -100);
+    assert(g_seen_b64[6] == 0xAA); /* Player blip (p68 == NULL) skipped */
+    assert(g_seen_b64[7] == 0xAA); /* Player blip (non-null p68) skipped even when in bitset */
     assert(ctrl->shown_calls == 1 && ctrl->hidden_calls == 2);
 
     /* 5) Overlay mode with WHITELIST (is_blacklist == 0, contains Mission 0xFC265F46):

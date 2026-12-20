@@ -201,9 +201,13 @@ qnav_blip_cb:
     cmpl  $0xD7CB96B5, %eax
     je    .Lcb_pass
 
+    /* Never expose the Player blip (0x9671E988) in filtered Quick Nav (breaks L1/R1 cycling). */
+    cmpl  $0x9671E988, %eax
+    je    .Lcb_skip
+
     movq  0x68(%r12), %rbx          /* p68 = blip->p68 */
     testq %rbx, %rbx
-    jz    .Lcb_pass
+    jz    .Lcb_skip                 /* skip internal p68 == NULL blips */
 
     /* Save original p68->b64, p68->f5c, blip->i94 */
     movzbl 0x64(%rbx), %eax
@@ -297,6 +301,16 @@ qnav_blip_cb:
 
 .Lcb_pass:
     callq *0x18(%r13)
+    addq  $16, %rsp
+    popq  %r15
+    popq  %r14
+    popq  %r13
+    popq  %r12
+    popq  %rbx
+    retq
+
+.Lcb_skip:
+    xorl  %eax, %eax                /* 0 = continue ForEachBlip (1 breaks loop!) */
     addq  $16, %rsp
     popq  %r15
     popq  %r14

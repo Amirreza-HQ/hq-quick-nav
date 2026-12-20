@@ -14,22 +14,33 @@
  * dedicated to HQ Quick Nav and sits well within x86-64 rel32 reach (+/-2 GiB). */
 #define QNAV_OWN_RVA            0xE900000ULL
 #define QNAV_OWN_SZ             0x10000u   /* 64 KiB (4 x 16 KiB PS5 pages) */
-#define QNAV_OWN_PAD_RVA        (QNAV_OWN_RVA + 0x0000ULL) /* 512 B: pad_hook */
-#define QNAV_OWN_QN_RVA         (QNAV_OWN_RVA + 0x0200ULL) /* 1536 B: qnav_hook */
-#define QNAV_OWN_RENDER_RVA     (QNAV_OWN_RVA + 0x0800ULL) /* 2048 B: render_hook */
-#define QNAV_CTRL_RVA           (QNAV_OWN_RVA + 0x1000ULL) /* struct qnav_ctrl */
-#define QNAV_BITSET_RVA         (QNAV_CTRL_RVA + 0x100ULL)
+#define QNAV_OWN_PAD_OFF        0x0000ULL  /* 512 B: pad_hook */
+#define QNAV_OWN_QN_OFF         0x0200ULL  /* 1536 B: qnav_hook */
+#define QNAV_OWN_RENDER_OFF     0x0800ULL  /* 2048 B: render_hook */
+#define QNAV_OWN_CTRL_OFF       0x1000ULL  /* struct qnav_ctrl */
+#define QNAV_OWN_BITSET_OFF     0x1100ULL
+#define QNAV_OWN_HUD_OFF        0x1400ULL  /* struct qnav_hud_blk */
+#define QNAV_OWN_GXT_OFF        0x1C00ULL  /* GXT2 "Markers" buffer */
+#define QNAV_OWN_EXEC_OFF       0xF000ULL  /* temporary 6-byte exec test stub */
+
+#define QNAV_OWN_PAD_RVA        (QNAV_OWN_RVA + QNAV_OWN_PAD_OFF)
+#define QNAV_OWN_QN_RVA         (QNAV_OWN_RVA + QNAV_OWN_QN_OFF)
+#define QNAV_OWN_RENDER_RVA     (QNAV_OWN_RVA + QNAV_OWN_RENDER_OFF)
+#define QNAV_CTRL_RVA           (QNAV_OWN_RVA + QNAV_OWN_CTRL_OFF)
+#define QNAV_BITSET_RVA         (QNAV_OWN_RVA + QNAV_OWN_BITSET_OFF)
 #define QNAV_BITSET_BYTES       416u
-#define QNAV_HUD_RVA            (QNAV_OWN_RVA + 0x1400ULL) /* struct qnav_hud_blk */
+#define QNAV_HUD_RVA            (QNAV_OWN_RVA + QNAV_OWN_HUD_OFF)
 #define QNAV_HUD_MAX_BYTES      0x540u
-#define QNAV_GXT_BUF_MARKERS_RVA (QNAV_OWN_RVA + 0x1C00ULL)
-#define QNAV_OWN_EXEC_TEST_RVA  (QNAV_OWN_RVA + 0xF000ULL)
+#define QNAV_GXT_BUF_MARKERS_RVA (QNAV_OWN_RVA + QNAV_OWN_GXT_OFF)
+#define QNAV_OWN_EXEC_TEST_RVA  (QNAV_OWN_RVA + QNAV_OWN_EXEC_OFF)
 #define QNAV_PROMPT_CAP         256u
 
 /* Temporary .bss range for one-shot own_loader.S request block (cleared after ~16 ms). */
 #define QNAV_TMP_BSS_LO         0xE7C5520ULL
 #define QNAV_TMP_BSS_HI         0xE7C5800ULL
 #define QNAV_TMP_BSS_PREF       0xE7C5780ULL
+#define QNAV_TMP_BSS_WIDE_LO    0xE7C54F0ULL
+#define QNAV_TMP_BSS_WIDE_HI    0xE7C7FD0ULL
 
 /* Legacy v0.10.x .bss tail addresses (checked ONLY for one-time migration cleanup). */
 #define QNAV_LEGACY_GXT_RVA     0xE7C7600ULL
@@ -38,7 +49,7 @@
 #define QNAV_LEGACY_END_RVA     0xE7C7F90ULL
 
 #define QNAV_CTRL_MAGIC         0x56414E51u /* "QNAV" */
-#define QNAV_CTRL_ABI_VER       3u
+#define QNAV_CTRL_ABI_VER       4u
 #define QNAV_HUD_MAGIC          0x44554851u /* "QHUD" */
 #define QNAV_HUD_ABI_VER        5u
 
@@ -75,6 +86,7 @@
 
 #define QNAV_CAT_MARKED_DEST    0xE2C1401Bu
 #define QNAV_CAT_WAYPOINT       0xD7CB96B5u
+#define QNAV_CAT_PLAYER         0x9671E988u
 
 #define QNAV_LAYER_QUICKNAV     0xC06E0B70u
 #define QNAV_MAX_BLIPS          3300u

@@ -10,6 +10,7 @@
 #include "pad_hook_cave.h"
 #include "qnav_hook_cave.h"
 #include "render_hook_cave.h"
+#include "own_loader_cave.h"
 
 static uint32_t g_mock_pad_btn = 0;
 static uint8_t  g_mock_l2 = 0, g_mock_r2 = 0;
@@ -301,6 +302,71 @@ static void test_hud_and_render_hook(uint8_t *mem) {
     free(fake_tex);
 }
 
+static int      g_own_fn_calls = 0;
+static uint64_t g_own_arg_addr = 0;
+static uint32_t g_own_arg_sz = 0, g_own_arg_prot = 0, g_own_arg_flags = 0;
+static int64_t  g_own_arg_fd = 0;
+static uint64_t g_own_arg_off = 0;
+static uint64_t mock_own_fn(uint64_t addr, uint64_t sz, uint64_t prot, uint64_t flags, int64_t fd, uint64_t off) {
+    g_own_fn_calls++;
+    g_own_arg_addr  = addr;
+    g_own_arg_sz    = (uint32_t)sz;
+    g_own_arg_prot  = (uint32_t)prot;
+    g_own_arg_flags = (uint32_t)flags;
+    g_own_arg_fd    = fd;
+    g_own_arg_off   = off;
+    return addr;
+}
+
+static void test_own_loader(unsigned char *mem) {
+    unsigned char *loader_dst = mem + 0x2000;
+    struct qnav_own_req *req = (struct qnav_own_req *)(mem + 0xA000);
+    memset(req, 0, sizeof *req);
+    assert(qnav_patch_cave_multi(loader_dst, OWN_LOADER_CAVE, OWN_LOADER_LEN,
+                                 OWN_LOADER_REL_COUNT, OWN_LOADER_REL_OFFS, OWN_LOADER_REL_ADDENDS,
+                                 (uint64_t)(uintptr_t)loader_dst, (uint64_t)(uintptr_t)req));
+    req->orig_pad  = (uint64_t)(uintptr_t)mock_orig_pad;
+    req->fn_call   = (uint64_t)(uintptr_t)mock_own_fn;
+    req->map_addr  = 0xED00000ULL;
+    req->map_res   = 0;
+    req->req       = 1u;
+    req->prot      = 7u;
+    req->map_sz    = QNAV_OWN_SZ;
+    req->map_flags = 0x5012u;
+
+    g_own_fn_calls = 0;
+    g_mock_pad_btn = QNAV_BTN_L2;
+    g_mock_l2 = 200u;
+    g_mock_r2 = 0u;
+    uint8_t pdata[16];
+    memset(pdata, 0, sizeof pdata);
+    int (*lf)(int32_t, uint8_t *) = (int (*)(int32_t, uint8_t *))(uintptr_t)loader_dst;
+
+    /* First call runs fn_call once with exact mmap args and tail-jumps to orig_pad transparently. */
+    assert(lf(3, pdata) == 0);
+    assert(g_own_fn_calls == 1);
+    assert(g_own_arg_addr == 0xED00000ULL);
+    assert(g_own_arg_sz == QNAV_OWN_SZ);
+    assert(g_own_arg_prot == 7u);
+    assert(g_own_arg_flags == 0x5012u);
+    assert(g_own_arg_fd == -1);
+    assert(g_own_arg_off == 0u);
+    assert(req->req == 2u);
+    assert(req->map_res == 0xED00000ULL);
+    uint32_t got_btn = 0;
+    memcpy(&got_btn, pdata, 4);
+    assert(got_btn == QNAV_BTN_L2 && pdata[8] == 200u);
+
+    /* Second call skips fn_call completely and still passes through to orig_pad. */
+    g_mock_pad_btn = QNAV_BTN_R2;
+    g_mock_l2 = 0u;
+    g_mock_r2 = 180u;
+    assert(lf(3, pdata) == 0);
+    assert(g_own_fn_calls == 1);
+    memcpy(&got_btn, pdata, 4);
+    assert(got_btn == QNAV_BTN_R2 && pdata[9] == 180u);
+}
+
 int main(void) {
     g_orig_filter.ptr = (uint64_t)(uintptr_t)g_filter_cats;
 
@@ -435,6 +501,7 @@ int main(void) {
     assert(g_seen_i94[0] == -25);
 
     test_hud_and_render_hook(mem);
+    test_own_loader(mem);
 
     munmap(mem, map_sz);
     printf("hooks_test: PASS\n");

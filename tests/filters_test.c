@@ -220,12 +220,12 @@ int main(void) {
     char pbuf[QNAV_PROMPT_CAP];
     ctx = (struct qnav_eval_ctx){ QNAV_VCLS_SEDAN, 1, 0, 0, QNAV_NO_BLIP_IDX };
     qnav_format_prompt(pbuf, sizeof pbuf, QNAV_PRESET_QUICK_VANILLA, 8, QNAV_QT_QUICK, 1, &cfg, &ctx);
-    assert(strstr(pbuf, "Quick + Vanilla [EV] (8)") != NULL);
-    assert(strstr(pbuf, QNAV_TOK_CROSS " Quick") != NULL);
+    assert(strstr(pbuf, "Quick [EV] (8)") != NULL);
+    assert(strstr(pbuf, QNAV_TOK_CROSS " Enhanced") != NULL);
     assert(strstr(pbuf, QNAV_TOK_TOUCHPAD " 360: ON") != NULL);
 
     qnav_format_prompt(pbuf, sizeof pbuf, QNAV_PRESET_QUICK_VANILLA, 0, QNAV_QT_VANILLA, 0, &cfg, &ctx);
-    assert(strstr(pbuf, QNAV_TOK_CROSS " Vanilla") != NULL);
+    assert(strstr(pbuf, QNAV_TOK_CROSS " Game Default") != NULL);
     assert(strstr(pbuf, "360:") == NULL);
 
     qnav_format_prompt(pbuf, sizeof pbuf, QNAV_PRESET_AUTO_TRANSIT, 4, QNAV_AT_CARS_ON, 1, &cfg, &ctx);

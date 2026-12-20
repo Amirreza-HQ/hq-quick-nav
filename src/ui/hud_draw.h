@@ -190,6 +190,6 @@ static inline int qnav_format_native_prompt(char *out, size_t cap,
         return snprintf(out, cap, "%s", orig_label);
 
     return snprintf(out, cap,
-        "360° ~INPUT_MAP~  |  Tier ~INPUT_FRONTEND_ACCEPT~  |  Filter ~INPUT_SCRIPT_LT~~INPUT_SCRIPT_RT~  |  %s",
+        "360° ~INPUT_MAP~  |  Mode ~INPUT_FRONTEND_ACCEPT~  |  Filter ~INPUT_SCRIPT_LT~~INPUT_SCRIPT_RT~  |  %s",
         orig_label);
 }

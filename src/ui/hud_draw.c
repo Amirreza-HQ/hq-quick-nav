@@ -329,9 +329,9 @@ void qnav_hud_draw_hub(uint32_t *buf, uint32_t w, uint32_t h, const struct qnav_
     /* 4) Clean mode & marker count subtitle */
     char sub[64];
     if (pure_van) {
-        snprintf(sub, sizeof sub, "VANILLA");
+        snprintf(sub, sizeof sub, "GAME DEFAULT");
     } else if (preset == 0) {
-        snprintf(sub, sizeof sub, "QUICK  •  %d", st->marker_count);
+        snprintf(sub, sizeof sub, "ENHANCED  •  %d", st->marker_count);
     } else if (preset == 1) {
         snprintf(sub, sizeof sub, "%dM  •  %d", st->auto_radius_m > 0 ? st->auto_radius_m : 300, st->marker_count);
     } else {
@@ -345,9 +345,11 @@ void qnav_hud_draw_hub(uint32_t *buf, uint32_t w, uint32_t h, const struct qnav_
     /* 5) Modern frosted glass status capsule(s) */
     const char *b1 = pure_van ? NULL : (st->edge_arrows ? "360° ON" : "360° OFF");
     const char *b2 = (preset == 0 && st->veh_is_ev && !pure_van) ? "EV"
-                   : (preset == 1 && st->tier_idx == 0) ? "CARS"
+                   : (preset == 1 && st->tier_idx == 0) ? "CARS ON"
+                   : (preset == 1 && st->tier_idx != 0) ? "CARS OFF"
                    : (preset == 4 && st->dropoff_active) ? "DROP-OFF"
                    : NULL;
+    int b2_active = !((preset == 1 && st->tier_idx != 0));
 
     float py = 368.0f * sc;
     float ph = 46.0f * sc;
@@ -358,9 +360,9 @@ void qnav_hud_draw_hub(uint32_t *buf, uint32_t w, uint32_t h, const struct qnav_
         float w2 = hq_text_width(b2, fsz) + 34.0f * sc;
         float gap = 12.0f * sc;
         if (w1 + gap + w2 > 362.0f * sc) {
-            fsz = 27.0f * sc;
-            w1 = hq_text_width(b1, fsz) + 28.0f * sc;
-            w2 = hq_text_width(b2, fsz) + 28.0f * sc;
+            fsz = 26.0f * sc;
+            w1 = hq_text_width(b1, fsz) + 26.0f * sc;
+            w2 = hq_text_width(b2, fsz) + 26.0f * sc;
         }
         float total = w1 + gap + w2;
         float c1 = cx - total * 0.5f + w1 * 0.5f;
@@ -374,9 +376,11 @@ void qnav_hud_draw_hub(uint32_t *buf, uint32_t w, uint32_t h, const struct qnav_
                               st->edge_arrows ? HQ_COL_WHITE : HQ_COL_MUTED, 1.0f, 0.48f);
 
         hq_draw_pill(buf, w, h, c2, py, w2, ph,
-                     c2_col, 0.24f, c2_col, 0.90f, 2.2f * sc);
+                     b2_active ? c2_col : HQ_COL_OBSIDIAN, b2_active ? 0.24f : 0.45f,
+                     b2_active ? c2_col : HQ_COL_MUTED,    b2_active ? 0.90f : 0.48f, 2.2f * sc);
         hq_draw_text_centered(buf, w, h, c2, py, fsz, b2,
-                              (preset == 0) ? HQ_COL_EV_GREEN : HQ_COL_WHITE, 1.0f, 0.48f);
+                              !b2_active ? HQ_COL_MUTED : (preset == 0) ? HQ_COL_EV_GREEN : HQ_COL_WHITE,
+                              1.0f, 0.48f);
     } else if (b1) {
         float w1 = hq_text_width(b1, fsz) + 46.0f * sc;
         hq_draw_pill(buf, w, h, cx, py, w1, ph,

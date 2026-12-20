@@ -16,9 +16,11 @@ TARGET      := hq-quick-nav.elf
 PS5_PAD_H   := build/ps5/pad_hook_cave.h
 PS5_QN_H    := build/ps5/qnav_hook_cave.h
 PS5_REN_H   := build/ps5/render_hook_cave.h
+PS5_OWN_H   := build/ps5/own_loader_cave.h
 TST_PAD_H   := build/test/pad_hook_cave.h
 TST_QN_H    := build/test/qnav_hook_cave.h
 TST_REN_H   := build/test/render_hook_cave.h
+TST_OWN_H   := build/test/own_loader_cave.h
 
 .PHONY: all test preview clean
 
@@ -45,7 +47,14 @@ build/ps5/render_hook.o: src/cave/render_hook.S
 $(PS5_REN_H): build/ps5/render_hook.o tools/gen_cave.py
 	$(PYTHON) tools/gen_cave.py $< $@ RENDER_HOOK g_qnav_hud_sym
 
-$(TARGET): src/main.c src/klock.c src/ui/hq_ui.c src/ui/hq_ui.h src/ui/hud_draw.c src/ui/hud_draw.h src/ui/roboto_ttf.h src/klock.h src/version.h src/qnav_ctrl.h src/cave_find.h src/filters.h src/veh_db.h $(PS5_PAD_H) $(PS5_QN_H) $(PS5_REN_H)
+build/ps5/own_loader.o: src/cave/own_loader.S
+	mkdir -p build/ps5
+	$(CC) -target x86_64-sie-ps5 -fno-pic -fno-pie -c $< -o $@
+
+$(PS5_OWN_H): build/ps5/own_loader.o tools/gen_cave.py
+	$(PYTHON) tools/gen_cave.py $< $@ OWN_LOADER g_qnav_own_sym
+
+$(TARGET): src/main.c src/klock.c src/ui/hq_ui.c src/ui/hq_ui.h src/ui/hud_draw.c src/ui/hud_draw.h src/ui/roboto_ttf.h src/klock.h src/version.h src/qnav_ctrl.h src/cave_find.h src/filters.h src/veh_db.h $(PS5_PAD_H) $(PS5_QN_H) $(PS5_REN_H) $(PS5_OWN_H)
 	$(CC) $(CFLAGS) -Isrc -Ibuild/ps5 -o $@ src/main.c src/klock.c src/ui/hq_ui.c src/ui/hud_draw.c -lkernel_sys -lpthread -lkernel
 
 T := build/test
@@ -71,13 +80,20 @@ build/test/render_hook.o: src/cave/render_hook.S
 $(TST_REN_H): build/test/render_hook.o tools/gen_cave.py
 	$(PYTHON) tools/gen_cave.py $< $@ RENDER_HOOK g_qnav_hud_sym
 
+build/test/own_loader.o: src/cave/own_loader.S
+	mkdir -p $(T)
+	$(HOSTCC) -fno-pic -fno-pie -c $< -o $@
+
+$(TST_OWN_H): build/test/own_loader.o tools/gen_cave.py
+	$(PYTHON) tools/gen_cave.py $< $@ OWN_LOADER g_qnav_own_sym
+
 $(T)/filters: tests/filters_test.c src/filters.h src/qnav_ctrl.h src/veh_db.h | $(T)
 	$(HOSTCC) $(HOSTCFLAGS) -Isrc -o $@ $<
 
 $(T)/cave_find: tests/cave_find_test.c src/cave_find.h | $(T)
 	$(HOSTCC) $(HOSTCFLAGS) -Isrc -o $@ $<
 
-$(T)/hooks: tests/hooks_test.c src/qnav_ctrl.h src/cave_find.h $(TST_PAD_H) $(TST_QN_H) $(TST_REN_H) | $(T)
+$(T)/hooks: tests/hooks_test.c src/qnav_ctrl.h src/cave_find.h $(TST_PAD_H) $(TST_QN_H) $(TST_REN_H) $(TST_OWN_H) | $(T)
 	$(HOSTCC) $(HOSTCFLAGS) -mavx -fno-sanitize=function -Isrc -Ibuild/test -o $@ $<
 
 $(T)/hud_draw: tests/hud_draw_test.c src/ui/hq_ui.c src/ui/hq_ui.h src/ui/hud_draw.c src/ui/hud_draw.h src/ui/roboto_ttf.h src/qnav_ctrl.h | $(T)

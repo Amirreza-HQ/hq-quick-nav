@@ -9,12 +9,33 @@
 #define QNAV_GAME_BASE          0x400000ULL
 #define QNAV_PAD_GOT_RVA        0xA3EA780ULL
 
-#define QNAV_CTRL_RVA           0xE7C7800ULL
-#define QNAV_BITSET_RVA         0xE7C7900ULL
+/* Dedicated 64 KiB RWX own memory block mapped after eboot.bin (0 bytes in .text / .bss!).
+ * eboot.bin ends at 0xE7C8000; VI-Patch uses 0xE800000..0xE840000; 0xE900000..0xE910000 is
+ * dedicated to HQ Quick Nav and sits well within x86-64 rel32 reach (+/-2 GiB). */
+#define QNAV_OWN_RVA            0xE900000ULL
+#define QNAV_OWN_SZ             0x10000u   /* 64 KiB (4 x 16 KiB PS5 pages) */
+#define QNAV_OWN_PAD_RVA        (QNAV_OWN_RVA + 0x0000ULL) /* 512 B: pad_hook */
+#define QNAV_OWN_QN_RVA         (QNAV_OWN_RVA + 0x0200ULL) /* 1536 B: qnav_hook */
+#define QNAV_OWN_RENDER_RVA     (QNAV_OWN_RVA + 0x0800ULL) /* 2048 B: render_hook */
+#define QNAV_CTRL_RVA           (QNAV_OWN_RVA + 0x1000ULL) /* struct qnav_ctrl */
+#define QNAV_BITSET_RVA         (QNAV_CTRL_RVA + 0x100ULL)
 #define QNAV_BITSET_BYTES       416u
-#define QNAV_HUD_RVA            0xE7C7AC0ULL
+#define QNAV_HUD_RVA            (QNAV_OWN_RVA + 0x1400ULL) /* struct qnav_hud_blk */
 #define QNAV_HUD_MAX_BYTES      0x540u
+#define QNAV_GXT_BUF_MARKERS_RVA (QNAV_OWN_RVA + 0x1C00ULL)
+#define QNAV_OWN_EXEC_TEST_RVA  (QNAV_OWN_RVA + 0xF000ULL)
 #define QNAV_PROMPT_CAP         256u
+
+/* Temporary .bss range for one-shot own_loader.S request block (cleared after ~16 ms). */
+#define QNAV_TMP_BSS_LO         0xE7C5520ULL
+#define QNAV_TMP_BSS_HI         0xE7C5800ULL
+#define QNAV_TMP_BSS_PREF       0xE7C5780ULL
+
+/* Legacy v0.10.x .bss tail addresses (checked ONLY for one-time migration cleanup). */
+#define QNAV_LEGACY_GXT_RVA     0xE7C7600ULL
+#define QNAV_LEGACY_CTRL_RVA    0xE7C7800ULL
+#define QNAV_LEGACY_HUD_RVA     0xE7C7AC0ULL
+#define QNAV_LEGACY_END_RVA     0xE7C7F90ULL
 
 #define QNAV_CTRL_MAGIC         0x56414E51u /* "QNAV" */
 #define QNAV_CTRL_ABI_VER       3u
@@ -86,7 +107,6 @@
 #define QNAV_GXT_BANK_VTABLE    0xA64E430ULL
 #define QNAV_GXT_TXT_CLASS      0xA7B7D20ULL
 #define QNAV_GXT_OBJ_CYCLE      0x8061676AAB0ULL
-#define QNAV_GXT_BUF_MARKERS_RVA 0xE7C7600ULL
 #define QNAV_GXT_BUF_CAP         256u
 
 /* Verified GTA VI 01.002.001 GXT2 prompt objects for Quick Nav "Markers" ([L1][R1]) row. */
@@ -114,7 +134,29 @@ struct qnav_filter_set {
     uint8_t  pad[7];
 };
 
-/* Shared control block mapped inside eboot.bin .bss tail (0xE7C7800..0xE7C7A9F). */
+/* One-shot request block used by src/cave/own_loader.S during startup only. */
+struct qnav_own_req {
+    uint64_t orig_pad;   /* +0x00 */
+    uint64_t fn_call;    /* +0x08 */
+    uint64_t map_addr;   /* +0x10 */
+    uint64_t map_res;    /* +0x18 */
+    uint32_t req;        /* +0x20: 1=asked, 3=running, 2=done */
+    uint32_t prot;       /* +0x24 */
+    uint32_t map_sz;     /* +0x28 */
+    uint32_t map_flags;  /* +0x2C */
+};
+
+_Static_assert(sizeof(struct qnav_own_req) == 0x30, "qnav_own_req size");
+_Static_assert(offsetof(struct qnav_own_req, orig_pad)  == 0x00, "own.orig_pad");
+_Static_assert(offsetof(struct qnav_own_req, fn_call)   == 0x08, "own.fn_call");
+_Static_assert(offsetof(struct qnav_own_req, map_addr)  == 0x10, "own.map_addr");
+_Static_assert(offsetof(struct qnav_own_req, map_res)   == 0x18, "own.map_res");
+_Static_assert(offsetof(struct qnav_own_req, req)       == 0x20, "own.req");
+_Static_assert(offsetof(struct qnav_own_req, prot)      == 0x24, "own.prot");
+_Static_assert(offsetof(struct qnav_own_req, map_sz)    == 0x28, "own.map_sz");
+_Static_assert(offsetof(struct qnav_own_req, map_flags) == 0x2C, "own.map_flags");
+
+/* Shared control block inside dedicated own block (QNAV_CTRL_RVA). */
 struct qnav_ctrl {
     uint32_t magic;            /* +0x00 */
     uint32_t version;          /* +0x04 */
@@ -186,7 +228,7 @@ struct qnav_hud_quad {
     uint32_t pad;           /* +0x6C */
 };
 
-/* Shared HUD render & texture-creation IPC block (0xE7C7AC0..0xE7C7F8F). */
+/* Shared HUD render & texture-creation IPC block inside dedicated own block (QNAV_HUD_RVA). */
 struct qnav_hud_blk {
     uint32_t magic;              /* +0x00 */
     uint32_t version;            /* +0x04 */
@@ -749,7 +791,7 @@ static inline int qnav_cfg_format(char *out, size_t cap, const struct qnav_cfg *
     qnav_u32_list_format(c->gas_models, c->gas_model_cnt, gas_m, sizeof gas_m);
 
     return snprintf(out, cap,
-        "# HQ Quick Nav v0.10.0 configuration (auto-reloads on save)\n"
+        "# HQ Quick Nav v1.0.0 configuration (auto-reloads on save)\n"
         "# Rule tokens: main_icons,map_markers,last_veh,personal_cars,gas,ev,atm,gym,pay_n_spray,mod_shop,\n"
         "#   specialty_mod,car_wash,transit,rental,food,style,guns,exploration,\n"
         "#   activities,pawn,jewelry,smash_grab,illegal_ops,rob_purple,rob_purple_veh,\n"
@@ -765,7 +807,7 @@ static inline int qnav_cfg_format(char *out, size_t cap, const struct qnav_cfg *
         "ui_pos=%s\n"
         "toast=%d\n"
         "\n"
-        "# Tab 0: Quick + Vanilla (X cycles Quick <-> Vanilla)\n"
+        "# Tab 0: Quick (X toggles Enhanced <-> Game Default)\n"
         "quick_main_inc=%s\n"
         "quick_inc=%s\n"
         "quick_exc=%s\n"
@@ -776,11 +818,11 @@ static inline int qnav_cfg_format(char *out, size_t cap, const struct qnav_cfg *
         "auto_cars_inc=%s\n"
         "auto_exc=%s\n"
         "\n"
-        "# Tab 2: Utilities (Top N closest)\n"
+        "# Tab 2: Stores (Food, Style & Guns — Top N closest)\n"
         "util_inc=%s\n"
         "util_exc=%s\n"
         "\n"
-        "# Tab 3: Exploration & Activities (Top N closest)\n"
+        "# Tab 3: Explore (Exploration & Activities — Top N closest)\n"
         "expl_inc=%s\n"
         "expl_exc=%s\n"
         "\n"

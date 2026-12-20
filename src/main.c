@@ -26,6 +26,7 @@
 #include "pad_hook_cave.h"
 #include "qnav_hook_cave.h"
 #include "render_hook_cave.h"
+#include "own_loader_cave.h"
 #include "ui/hud_draw.h"
 
 int sceKernelSendNotificationRequest(int device, void *req, size_t size, int blocking);
@@ -37,6 +38,7 @@ static volatile int g_http_srv = -1;
 static pid_t g_pid = -1;
 static int g_mvfg_loader = 0;
 static int g_mvfg_auto = 0;
+static int g_own_ready = 0;
 
 /* Live vehicle & purple vehicle robbery session state */
 static uint32_t g_last_model_hash = 0;
@@ -198,17 +200,19 @@ static void *http_thread(void *arg) {
         pthread_mutex_unlock(&g_stat_mx);
 
         const char *pname = (st.preset >= 0 && st.preset < QNAV_PRESET_COUNT)
-                          ? QNAV_PRESETS[st.preset].name : "Quick + Vanilla";
+                          ? QNAV_PRESETS[st.preset].name : "Quick";
         const char *note = st.note[0] ? st.note : "ok";
         int off = snprintf(body, sizeof body,
             "HTTP/1.0 200 OK\r\n"
             "Content-Type: text/plain; charset=utf-8\r\n"
             "Connection: close\r\n\r\n"
-            "version=%s pid=%d qn_state=%d preset=%d (%s) tier=%d edge=%d selected=%d "
+            "version=%s pid=%d own_rva=0x%llx qn_state=%d preset=%d (%s) tier=%d edge=%d selected=%d "
             "veh_hash=0x%x veh_class=%s ev=%d dropoff=%d "
             "mvfg_ldr=%d mvfg_auto=%d pad_calls=%llu foreach_calls=%llu shown=%u hidden=%u "
             "hud_ready=%d grc_fmt=0x%x render_calls=%u quads=%u rt=%ux%u passes=%u vp_rej=%u draws=%u note=%s\n---\n",
-            QNAV_VERSION, st.pid, st.qn_state, st.preset, pname, st.tier_idx, st.edge_arrows,
+            QNAV_VERSION, st.pid,
+            (unsigned long long)(g_own_ready ? QNAV_OWN_RVA : 0ULL),
+            st.qn_state, st.preset, pname, st.tier_idx, st.edge_arrows,
             st.selected_cnt,
             (unsigned)st.veh_hash, qnav_veh_class_name(st.veh_class),
             (int)st.veh_is_ev, (int)st.dropoff_active,
@@ -475,17 +479,319 @@ static int load_or_create_cfg(struct qnav_cfg *cfg, time_t *seen_mtime, int forc
     return 1;
 }
 
-/* Returns 1 only when scePadReadState GOT holds a resolved .sprx pointer (>=4 GiB)
- * or an existing .text cave hook — rejects 0 and unresolved PLT lazy-binding stubs! */
+/* Returns 1 only when scePadReadState GOT holds a resolved .sprx pointer (>=4 GiB),
+ * an existing .text cave hook, or an own-block hook (0xE800000..0x10000000).
+ * Rejects 0 and unresolved PLT lazy-binding stubs (e.g. 0x9367396)! */
 static int is_pad_got_resolved(uint64_t got) {
     if (got >= 0x100000000ULL)
         return 1;
     if (got >= QNAV_GAME_BASE + QNAV_CA_LO && got < QNAV_GAME_BASE + QNAV_CA_HI)
         return 1;
+    if (got >= QNAV_GAME_BASE + 0xE800000ULL && got < QNAV_GAME_BASE + 0x10000000ULL)
+        return 1;
     return 0;
 }
 
 static uint64_t g_active_pad_cave_rva = 0;
+
+/* One-time migration cleanup for legacy v0.10.x installs that lived in eboot.bin .bss.
+ * Strictly gated on QNAV_CTRL_MAGIC so VI-Patch / other mods in 0xE7C7xxx are never touched. */
+static void cleanup_legacy_v010(void) {
+    struct qnav_ctrl old_ctrl;
+    memset(&old_ctrl, 0, sizeof old_ctrl);
+    if (!rd(QNAV_GAME_BASE + QNAV_LEGACY_CTRL_RVA, &old_ctrl, sizeof old_ctrl))
+        return;
+    if (old_ctrl.magic != QNAV_CTRL_MAGIC || old_ctrl.version < 1u || old_ctrl.version > QNAV_CTRL_ABI_VER)
+        return;
+
+    L("migrate: detected legacy v0.10.x ctrl (ver=%u) in .bss; restoring hooks...",
+      (unsigned)old_ctrl.version);
+
+    const uint64_t got_addr   = QNAV_GAME_BASE + QNAV_PAD_GOT_RVA;
+    const uint64_t qn_call    = QNAV_FOREACH_CALL_ADDR;
+    const uint64_t flush_call = QNAV_FLUSH_CALL_ADDR;
+    const unsigned char vanilla_qn[5]    = { 0xE8u, 0xEEu, 0xD4u, 0xF8u, 0xFFu };
+    const unsigned char vanilla_flush[5] = { 0xE8u, 0x3Bu, 0xF2u, 0xFFu, 0xFFu };
+
+    int restored_pad = 0, restored_qn = 0, restored_ren = 0;
+
+    uint64_t cur_got = 0;
+    if (old_ctrl.pad_cave_rva >= QNAV_CA_LO && old_ctrl.pad_cave_rva < QNAV_CA_HI &&
+        old_ctrl.orig_pad != 0 &&
+        rd(got_addr, &cur_got, 8) && cur_got == QNAV_GAME_BASE + old_ctrl.pad_cave_rva) {
+        if (wr_prot(got_addr, &old_ctrl.orig_pad, 8)) {
+            restored_pad = 1;
+            L("migrate: restored scePadReadState GOT -> 0x%llx", (unsigned long long)old_ctrl.orig_pad);
+        }
+    }
+
+    unsigned char cbuf[5];
+    uint64_t target = 0;
+    if (old_ctrl.qn_cave_rva >= QNAV_CA_LO && old_ctrl.qn_cave_rva < QNAV_CA_HI &&
+        rd(qn_call, cbuf, 5) && qnav_decode_call_rel32(cbuf, qn_call, &target) &&
+        target == QNAV_GAME_BASE + old_ctrl.qn_cave_rva) {
+        if (wr_prot(qn_call, vanilla_qn, 5)) {
+            restored_qn = 1;
+            L("migrate: restored ForEachBlip call -> vanilla");
+        }
+    }
+
+    struct qnav_hud_blk old_hud;
+    memset(&old_hud, 0, sizeof old_hud);
+    if (rd(QNAV_GAME_BASE + QNAV_LEGACY_HUD_RVA, &old_hud, sizeof old_hud) &&
+        old_hud.magic == QNAV_HUD_MAGIC &&
+        old_hud.render_cave_rva >= QNAV_CA_LO && old_hud.render_cave_rva < QNAV_CA_HI &&
+        rd(flush_call, cbuf, 5) && qnav_decode_call_rel32(cbuf, flush_call, &target) &&
+        target == QNAV_GAME_BASE + old_hud.render_cave_rva) {
+        if (wr_prot(flush_call, vanilla_flush, 5)) {
+            restored_ren = 1;
+            L("migrate: restored HAL::Flush call -> vanilla");
+        }
+    }
+
+    usleep(100000);
+
+    /* Zero legacy .bss tail region (0xE7C7600..0xE7C7F90) */
+    uint8_t zbuf[0x400];
+    memset(zbuf, 0, sizeof zbuf);
+    uint64_t zcur = QNAV_GAME_BASE + QNAV_LEGACY_GXT_RVA;
+    uint64_t zend = QNAV_GAME_BASE + QNAV_LEGACY_END_RVA;
+    while (zcur < zend) {
+        size_t chunk = (size_t)((zend - zcur < sizeof zbuf) ? (zend - zcur) : sizeof zbuf);
+        (void)wr(zcur, zbuf, chunk);
+        zcur += chunk;
+    }
+
+    /* Zero restored legacy .text caves so padding is completely clean */
+    if (restored_pad && PAD_HOOK_LEN <= sizeof zbuf)
+        (void)wr_prot(QNAV_GAME_BASE + old_ctrl.pad_cave_rva, zbuf, PAD_HOOK_LEN);
+    if (restored_qn && QNAV_HOOK_LEN <= sizeof zbuf)
+        (void)wr_prot(QNAV_GAME_BASE + old_ctrl.qn_cave_rva, zbuf, QNAV_HOOK_LEN);
+    if (restored_ren && RENDER_HOOK_LEN <= sizeof zbuf)
+        (void)wr_prot(QNAV_GAME_BASE + old_hud.render_cave_rva, zbuf, RENDER_HOOK_LEN);
+
+    L("migrate: legacy cleanup complete (pad=%d qn=%d ren=%d)", restored_pad, restored_qn, restored_ren);
+}
+
+/* Uses kx_mdbg_copyout + kx_get_vmem_protection (NEVER kernel_proc_copyout, which
+ * can silently succeed on unmapped PS5 addresses!). */
+static int own_is_mapped(void) {
+    uint64_t blk = QNAV_GAME_BASE + QNAV_OWN_RVA;
+    for (uint32_t off = 0; off < QNAV_OWN_SZ; off += 0x4000u) {
+        uint8_t b = 0;
+        if (kx_mdbg_copyout(g_pid, (intptr_t)(blk + off), &b, 1) != 0)
+            return 0;
+        if (kx_get_vmem_protection(g_pid, (intptr_t)(blk + off), 0x4000u) < 0)
+            return 0;
+    }
+    return 1;
+}
+
+static uint64_t find_free_tmp_bss(size_t need) {
+    const size_t span = (size_t)(QNAV_TMP_BSS_HI - QNAV_TMP_BSS_LO);
+    uint8_t buf[QNAV_TMP_BSS_HI - QNAV_TMP_BSS_LO];
+    if (!rd(QNAV_GAME_BASE + QNAV_TMP_BSS_LO, buf, span))
+        return 0;
+
+    if (QNAV_TMP_BSS_PREF >= QNAV_TMP_BSS_LO &&
+        QNAV_TMP_BSS_PREF + need <= QNAV_TMP_BSS_HI) {
+        size_t p = (size_t)(QNAV_TMP_BSS_PREF - QNAV_TMP_BSS_LO);
+        int ok = 1;
+        for (size_t i = 0; i < need; i++) {
+            if (buf[p + i] != 0) { ok = 0; break; }
+        }
+        if (ok) return QNAV_TMP_BSS_PREF;
+    }
+
+    for (size_t off = 0; off + need <= span; off += 16u) {
+        int ok = 1;
+        for (size_t i = 0; i < need; i++) {
+            if (buf[off + i] != 0) { ok = 0; break; }
+        }
+        if (ok) return QNAV_TMP_BSS_LO + (uint64_t)off;
+    }
+    return 0;
+}
+
+/* Executes fn(map_addr, map_sz, prot, map_flags, -1, 0) once on GTA VI's pad thread
+ * via a tiny temporary trampoline chained onto scePadReadState GOT. */
+static int own_call_on_pad_thread(uint64_t fn, uint32_t prot, uint64_t *res_out) {
+    const uint64_t got_addr = QNAV_GAME_BASE + QNAV_PAD_GOT_RVA;
+    uint64_t orig_pad = 0;
+    if (!rd(got_addr, &orig_pad, 8) || !is_pad_got_resolved(orig_pad)) {
+        L("own: scePadReadState GOT not resolved (0x%llx)", (unsigned long long)orig_pad);
+        return 0;
+    }
+
+    uint64_t req_rva = find_free_tmp_bss(sizeof(struct qnav_own_req));
+    if (!req_rva) {
+        L("own: no free 48-byte temporary .bss slot in 0x%llx..0x%llx",
+          (unsigned long long)QNAV_TMP_BSS_LO, (unsigned long long)QNAV_TMP_BSS_HI);
+        return 0;
+    }
+
+    unsigned char area[QNAV_CA_SPAN];
+    if (!rd(QNAV_GAME_BASE + QNAV_CA_LO, area, sizeof area)) {
+        L("own: .text padding unreadable");
+        return 0;
+    }
+    uint64_t loader_rva = qnav_find_free_cave(area, OWN_LOADER_LEN, 0, 16);
+    if (!loader_rva) loader_rva = qnav_find_free_cave(area, OWN_LOADER_LEN, 0, 8);
+    if (!loader_rva) {
+        L("own: no free .text slot for own_loader (%u bytes)", (unsigned)OWN_LOADER_LEN);
+        return 0;
+    }
+
+    uint64_t req_addr    = QNAV_GAME_BASE + req_rva;
+    uint64_t loader_addr = QNAV_GAME_BASE + loader_rva;
+    unsigned char patched[256], verify[256];
+    if (OWN_LOADER_LEN > sizeof patched ||
+        !qnav_patch_cave_multi(patched, OWN_LOADER_CAVE, OWN_LOADER_LEN,
+                               OWN_LOADER_REL_COUNT, OWN_LOADER_REL_OFFS, OWN_LOADER_REL_ADDENDS,
+                               loader_addr, req_addr) ||
+        !wr_prot(loader_addr, patched, OWN_LOADER_LEN) ||
+        !rd(loader_addr, verify, OWN_LOADER_LEN) ||
+        memcmp(patched, verify, OWN_LOADER_LEN) != 0) {
+        L("own: loader cave write/verify failed @ 0x%llx", (unsigned long long)loader_addr);
+        return 0;
+    }
+
+    struct qnav_own_req req;
+    memset(&req, 0, sizeof req);
+    req.orig_pad  = orig_pad;
+    req.fn_call   = fn;
+    req.map_addr  = QNAV_GAME_BASE + QNAV_OWN_RVA;
+    req.map_res   = 0;
+    req.req       = 1u;
+    req.prot      = prot;
+    req.map_sz    = QNAV_OWN_SZ;
+    req.map_flags = 0x5012u; /* MAP_PRIVATE | MAP_FIXED | MAP_ANON | MAP_EXCL */
+    if (!wr(req_addr, &req, sizeof req)) {
+        L("own: temp req write failed @ 0x%llx", (unsigned long long)req_addr);
+        return 0;
+    }
+
+    if (!wr_prot(got_addr, &loader_addr, 8)) {
+        L("own: failed to chain temporary own_loader onto GOT");
+        uint8_t z[256];
+        memset(z, 0, sizeof z);
+        (void)wr(req_addr, z, sizeof req);
+        (void)wr_prot(loader_addr, z, OWN_LOADER_LEN);
+        return 0;
+    }
+
+    uint64_t t0 = now_ms();
+    uint32_t state = 0;
+    while (now_ms() - t0 < 5000ULL) {
+        if (poll_stop_request()) break;
+        if (rd(req_addr + offsetof(struct qnav_own_req, req), &state, 4) && state == 2u)
+            break;
+        usleep(5000);
+    }
+
+    uint64_t map_res = 0;
+    (void)rd(req_addr + offsetof(struct qnav_own_req, map_res), &map_res, 8);
+
+    /* Restore GOT ONLY if nobody else chained onto loader_addr during the ~16 ms window. */
+    uint64_t cur_got = 0;
+    if (rd(got_addr, &cur_got, 8) && cur_got == loader_addr) {
+        (void)wr_prot(got_addr, &orig_pad, 8);
+        usleep(100000);
+        uint8_t z[256];
+        memset(z, 0, sizeof z);
+        (void)wr_prot(loader_addr, z, OWN_LOADER_LEN);
+        (void)wr(req_addr, z, sizeof req);
+    } else {
+        L("own: another mod chained onto loader_addr=0x%llx; keeping passthrough intact",
+          (unsigned long long)loader_addr);
+    }
+
+    L("own: pad thread fn=0x%llx prot=%u -> state=%u res=0x%llx (%llu ms)",
+      (unsigned long long)fn, (unsigned)prot, (unsigned)state,
+      (unsigned long long)map_res, (unsigned long long)(now_ms() - t0));
+
+    if (state != 2u) return 0;
+    if (res_out) *res_out = map_res;
+    return 1;
+}
+
+static int own_ensure(void) {
+    uint64_t blk = QNAV_GAME_BASE + QNAV_OWN_RVA;
+    g_own_ready = 0;
+
+    if (own_is_mapped()) {
+        int mp = kx_mprotect(g_pid, (intptr_t)blk, QNAV_OWN_SZ, PROT_READ | PROT_WRITE | PROT_EXEC);
+        L("own: reattached 64 KiB RWX block @ 0x%llx (mprotect=%d)", (unsigned long long)blk, mp);
+        g_own_ready = 1;
+        return 1;
+    }
+
+    uint64_t mm = 0;
+    static const char *const libs[] = { "libkernel.sprx", "libkernel_web.sprx", "libkernel_sys.sprx" };
+    uint32_t lh = 0;
+    for (int i = 0; i < 3 && !mm; i++) {
+        if (!kx_dynlib_handle(g_pid, libs[i], &lh) && lh)
+            mm = (uint64_t)kx_dynlib_dlsym(g_pid, lh, "mmap");
+    }
+    if (!mm || (int64_t)mm < 0) {
+        L("own: libkernel mmap not found yet; will retry");
+        return 0;
+    }
+
+    uint64_t r = (uint64_t)-1;
+    if (!own_call_on_pad_thread(mm, PROT_READ | PROT_WRITE | PROT_EXEC, &r) || r != blk) {
+        L("own: RWX mmap returned 0x%llx; retrying RW + mprotect", (unsigned long long)r);
+        r = (uint64_t)-1;
+        if (!own_call_on_pad_thread(mm, PROT_READ | PROT_WRITE, &r) || r != blk) {
+            L("own: mmap @ 0x%llx failed (res=0x%llx)", (unsigned long long)blk, (unsigned long long)r);
+            return 0;
+        }
+    }
+
+    int mp = kx_mprotect(g_pid, (intptr_t)blk, QNAV_OWN_SZ, PROT_READ | PROT_WRITE | PROT_EXEC);
+    if (mp != 0) {
+        L("own: kernel_mprotect RWX failed (rc=%d)", mp);
+        return 0;
+    }
+
+    static uint8_t zpage[0x4000];
+    memset(zpage, 0, sizeof zpage);
+    for (uint32_t off = 0; off < QNAV_OWN_SZ; off += 0x4000u) {
+        if (kx_proc_copyin(g_pid, zpage, (intptr_t)(blk + off), sizeof zpage) != 0) {
+            L("own: page zero failed at off=0x%x", (unsigned)off);
+            return 0;
+        }
+    }
+
+    uint32_t head = 1u, tail = 1u;
+    if (kx_mdbg_copyout(g_pid, (intptr_t)blk, &head, 4) != 0 ||
+        kx_mdbg_copyout(g_pid, (intptr_t)(blk + QNAV_OWN_SZ - 4u), &tail, 4) != 0 ||
+        head != 0u || tail != 0u) {
+        L("own: head/tail verify failed (head=0x%x tail=0x%x)", (unsigned)head, (unsigned)tail);
+        return 0;
+    }
+
+    /* 6-byte exec test: mov eax, 0x56414E51 ('QNAV'); ret */
+    static const uint8_t stub[6] = { 0xB8u, 0x51u, 0x4Eu, 0x41u, 0x56u, 0xC3u };
+    uint64_t exec_addr = QNAV_GAME_BASE + QNAV_OWN_EXEC_TEST_RVA;
+    if (!wr(exec_addr, stub, sizeof stub)) {
+        L("own: exec test stub write failed");
+        return 0;
+    }
+    uint64_t tr = 0;
+    int eok = own_call_on_pad_thread(exec_addr, 0u, &tr);
+    uint8_t sz6[6] = { 0 };
+    (void)wr(exec_addr, sz6, sizeof sz6);
+    if (!eok || (uint32_t)tr != QNAV_CTRL_MAGIC) {
+        L("own: exec test FAILED (ok=%d res=0x%llx)", eok, (unsigned long long)tr);
+        return 0;
+    }
+
+    L("own: 64 KiB RWX block ready @ 0x%llx (RVA 0x%llx, exec test PASS)",
+      (unsigned long long)blk, (unsigned long long)QNAV_OWN_RVA);
+    g_own_ready = 1;
+    return 1;
+}
 
 static int wait_for_game_and_mvfg(void) {
     if (!g_mvfg_loader && !g_mvfg_auto) {
@@ -787,19 +1093,18 @@ static int install_render_hook(uint64_t *cave_rva_out) {
               cur_call[0], cur_call[1], cur_call[2], cur_call[3], cur_call[4]);
             return 0;
         }
-        if (have_hud && existing_hud.render_cave_rva >= QNAV_CA_LO &&
-            existing_hud.render_cave_rva + RENDER_HOOK_LEN <= QNAV_CA_HI &&
-            cur_target == QNAV_GAME_BASE + existing_hud.render_cave_rva) {
+        if (have_hud && existing_hud.render_cave_rva == QNAV_OWN_RENDER_RVA &&
+            cur_target == QNAV_GAME_BASE + QNAV_OWN_RENDER_RVA) {
             unsigned char cur_code[1024];
             if (existing_hud.version == QNAV_HUD_ABI_VER &&
                 RENDER_HOOK_LEN <= sizeof cur_code &&
-                rd(QNAV_GAME_BASE + existing_hud.render_cave_rva, cur_code, RENDER_HOOK_LEN) &&
+                rd(QNAV_GAME_BASE + QNAV_OWN_RENDER_RVA, cur_code, RENDER_HOOK_LEN) &&
                 qnav_cave_matches_multi(cur_code, RENDER_HOOK_CAVE, RENDER_HOOK_LEN,
                                         RENDER_HOOK_REL_COUNT, RENDER_HOOK_REL_OFFS, RENDER_HOOK_REL_ADDENDS,
-                                        QNAV_GAME_BASE + existing_hud.render_cave_rva, hud_addr)) {
-                if (cave_rva_out) *cave_rva_out = existing_hud.render_cave_rva;
-                L("hud: reattached render cave @ 0x%llx",
-                  (unsigned long long)(QNAV_GAME_BASE + existing_hud.render_cave_rva));
+                                        QNAV_GAME_BASE + QNAV_OWN_RENDER_RVA, hud_addr)) {
+                if (cave_rva_out) *cave_rva_out = QNAV_OWN_RENDER_RVA;
+                L("hud: reattached own-block render cave @ 0x%llx",
+                  (unsigned long long)(QNAV_GAME_BASE + QNAV_OWN_RENDER_RVA));
                 return 1;
             }
             L("hud: restoring old render call -> vanilla");
@@ -813,30 +1118,24 @@ static int install_render_hook(uint64_t *cave_rva_out) {
         }
     }
 
-    unsigned char area[QNAV_CA_SPAN];
-    if (!rd(QNAV_GAME_BASE + QNAV_CA_LO, area, sizeof area)) {
-        L("hud: code padding unreadable");
+    if (RENDER_HOOK_LEN > 0x800u) {
+        L("hud: render_hook too large for own slot (%u > 2048)", (unsigned)RENDER_HOOK_LEN);
         return 0;
     }
-    uint64_t cave_rva = qnav_find_free_cave(area, RENDER_HOOK_LEN, 0, 16);
-    if (!cave_rva) cave_rva = qnav_find_free_cave(area, RENDER_HOOK_LEN, 0, 8);
-    if (!cave_rva) {
-        L("hud: no free .text cave for render_hook (%u bytes)", (unsigned)RENDER_HOOK_LEN);
-        return 0;
-    }
+    uint64_t cave_rva = QNAV_OWN_RENDER_RVA;
     unsigned char patched[1024], verify[1024];
     uint64_t cave_addr = QNAV_GAME_BASE + cave_rva;
     if (!qnav_patch_cave_multi(patched, RENDER_HOOK_CAVE, RENDER_HOOK_LEN,
                                RENDER_HOOK_REL_COUNT, RENDER_HOOK_REL_OFFS, RENDER_HOOK_REL_ADDENDS,
                                cave_addr, hud_addr) ||
-        !wr_prot(cave_addr, patched, RENDER_HOOK_LEN) ||
+        !wr(cave_addr, patched, RENDER_HOOK_LEN) ||
         !rd(cave_addr, verify, RENDER_HOOK_LEN) ||
         memcmp(patched, verify, RENDER_HOOK_LEN) != 0) {
         L("hud: render cave write/verify failed @ 0x%llx", (unsigned long long)cave_addr);
         return 0;
     }
     if (cave_rva_out) *cave_rva_out = cave_rva;
-    L("hud: installed render cave @ 0x%llx (%u bytes)", (unsigned long long)cave_addr, (unsigned)RENDER_HOOK_LEN);
+    L("hud: installed own-block render cave @ 0x%llx (%u bytes)", (unsigned long long)cave_addr, (unsigned)RENDER_HOOK_LEN);
     return 1;
 }
 
@@ -1376,24 +1675,23 @@ static int install_hooks(void) {
     int pad_reattached = 0;
     int need_pad_got_write = 1;
     uint64_t pad_cave_rva = 0;
-    if (have_existing && ctrl.pad_cave_rva >= QNAV_CA_LO &&
-        ctrl.pad_cave_rva + PAD_HOOK_LEN <= QNAV_CA_HI) {
+    if (have_existing && ctrl.pad_cave_rva == QNAV_OWN_PAD_RVA) {
         unsigned char existing[512];
-        int got_points_to_cave = (cur_got == QNAV_GAME_BASE + ctrl.pad_cave_rva);
+        int got_points_to_cave = (cur_got == QNAV_GAME_BASE + QNAV_OWN_PAD_RVA);
         if (same_abi && PAD_HOOK_LEN <= sizeof existing &&
-            rd(QNAV_GAME_BASE + ctrl.pad_cave_rva, existing, PAD_HOOK_LEN) &&
+            rd(QNAV_GAME_BASE + QNAV_OWN_PAD_RVA, existing, PAD_HOOK_LEN) &&
             qnav_cave_matches_multi(existing, PAD_HOOK_CAVE, PAD_HOOK_LEN,
                                     PAD_HOOK_REL_COUNT, PAD_HOOK_REL_OFFS, PAD_HOOK_REL_ADDENDS,
-                                    QNAV_GAME_BASE + ctrl.pad_cave_rva, ctrl_addr)) {
-            pad_cave_rva = ctrl.pad_cave_rva;
+                                    QNAV_GAME_BASE + QNAV_OWN_PAD_RVA, ctrl_addr)) {
+            pad_cave_rva = QNAV_OWN_PAD_RVA;
             pad_reattached = 1;
             need_pad_got_write = !got_points_to_cave;
             if (got_points_to_cave) {
-                L("hook: reattached pad cave @ 0x%llx (orig_pad=0x%llx)",
+                L("hook: reattached own-block pad cave @ 0x%llx (orig_pad=0x%llx)",
                   (unsigned long long)(QNAV_GAME_BASE + pad_cave_rva),
                   (unsigned long long)ctrl.orig_pad);
             } else {
-                L("hook: reusing pad cave @ 0x%llx and re-chaining GOT (orig=0x%llx)",
+                L("hook: reusing own-block pad cave @ 0x%llx and re-chaining GOT (orig=0x%llx)",
                   (unsigned long long)(QNAV_GAME_BASE + pad_cave_rva),
                   (unsigned long long)cur_got);
             }
@@ -1424,18 +1722,17 @@ static int install_hooks(void) {
               cur_call[0], cur_call[1], cur_call[2], cur_call[3], cur_call[4]);
             return 0;
         }
-        if (have_existing && ctrl.qn_cave_rva >= QNAV_CA_LO &&
-            ctrl.qn_cave_rva + QNAV_HOOK_LEN <= QNAV_CA_HI &&
-            cur_target == QNAV_GAME_BASE + ctrl.qn_cave_rva) {
+        if (have_existing && ctrl.qn_cave_rva == QNAV_OWN_QN_RVA &&
+            cur_target == QNAV_GAME_BASE + QNAV_OWN_QN_RVA) {
             unsigned char existing[1024];
             if (same_abi && QNAV_HOOK_LEN <= sizeof existing &&
-                rd(QNAV_GAME_BASE + ctrl.qn_cave_rva, existing, QNAV_HOOK_LEN) &&
+                rd(QNAV_GAME_BASE + QNAV_OWN_QN_RVA, existing, QNAV_HOOK_LEN) &&
                 qnav_cave_matches_multi(existing, QNAV_HOOK_CAVE, QNAV_HOOK_LEN,
                                         QNAV_HOOK_REL_COUNT, QNAV_HOOK_REL_OFFS, QNAV_HOOK_REL_ADDENDS,
-                                        QNAV_GAME_BASE + ctrl.qn_cave_rva, ctrl_addr)) {
-                qn_cave_rva = ctrl.qn_cave_rva;
+                                        QNAV_GAME_BASE + QNAV_OWN_QN_RVA, ctrl_addr)) {
+                qn_cave_rva = QNAV_OWN_QN_RVA;
                 qn_reattached = 1;
-                L("hook: reattached qnav cave @ 0x%llx",
+                L("hook: reattached own-block qnav cave @ 0x%llx",
                   (unsigned long long)(QNAV_GAME_BASE + qn_cave_rva));
             } else {
                 L("hook: restoring old qnav call (v%u -> v%u) -> vanilla",
@@ -1444,8 +1741,7 @@ static int install_hooks(void) {
                 is_vanilla_call = 1;
                 usleep(50000);
             }
-        } else if (have_existing && !same_abi && cur_target >= QNAV_GAME_BASE + QNAV_CA_LO &&
-                   cur_target < QNAV_GAME_BASE + QNAV_CA_HI) {
+        } else if (have_existing && !same_abi && cur_target == QNAV_GAME_BASE + QNAV_OWN_QN_RVA) {
             L("hook: restoring prior qnav call (v%u -> v%u) -> vanilla",
               (unsigned)ctrl.version, (unsigned)QNAV_CTRL_ABI_VER);
             if (!wr_prot(call_addr, vanilla_call, 5)) return 0;
@@ -1458,56 +1754,45 @@ static int install_hooks(void) {
         }
     }
 
-    /* Allocate and write any missing caves before touching ctrl / hooks. */
-    unsigned char area[QNAV_CA_SPAN];
-    if (!pad_reattached || !qn_reattached) {
-        if (!rd(QNAV_GAME_BASE + QNAV_CA_LO, area, sizeof area)) {
-            L("hook: code padding unreadable");
-            return 0;
-        }
-    }
-
+    /* Write any missing caves directly into dedicated own block (0 bytes in .text!). */
     if (!pad_reattached) {
-        pad_cave_rva = qnav_find_free_cave(area, PAD_HOOK_LEN, QNAV_PAD_PREF_RVA, 16);
-        if (!pad_cave_rva) pad_cave_rva = qnav_find_free_cave(area, PAD_HOOK_LEN, 0, 8);
-        if (!pad_cave_rva) {
-            L("hook: no free .text cave for pad_hook (%u bytes)", (unsigned)PAD_HOOK_LEN);
+        if (PAD_HOOK_LEN > 0x200u) {
+            L("hook: pad_hook too large for own slot (%u > 512)", (unsigned)PAD_HOOK_LEN);
             return 0;
         }
+        pad_cave_rva = QNAV_OWN_PAD_RVA;
         unsigned char patched[512], verify[512];
         uint64_t cave_addr = QNAV_GAME_BASE + pad_cave_rva;
         if (!qnav_patch_cave_multi(patched, PAD_HOOK_CAVE, PAD_HOOK_LEN,
                                    PAD_HOOK_REL_COUNT, PAD_HOOK_REL_OFFS, PAD_HOOK_REL_ADDENDS,
                                    cave_addr, ctrl_addr) ||
-            !wr_prot(cave_addr, patched, PAD_HOOK_LEN) ||
+            !wr(cave_addr, patched, PAD_HOOK_LEN) ||
             !rd(cave_addr, verify, PAD_HOOK_LEN) ||
             memcmp(patched, verify, PAD_HOOK_LEN) != 0) {
             L("hook: pad cave write/verify failed @ 0x%llx", (unsigned long long)cave_addr);
             return 0;
         }
-        memset(area + (pad_cave_rva - QNAV_CA_LO), 0xCC, PAD_HOOK_LEN);
-        L("hook: installed pad cave @ 0x%llx (%u bytes)", (unsigned long long)cave_addr, (unsigned)PAD_HOOK_LEN);
+        L("hook: installed own-block pad cave @ 0x%llx (%u bytes)", (unsigned long long)cave_addr, (unsigned)PAD_HOOK_LEN);
     }
 
     if (!qn_reattached) {
-        qn_cave_rva = qnav_find_free_cave(area, QNAV_HOOK_LEN, QNAV_QN_PREF_RVA, 16);
-        if (!qn_cave_rva) qn_cave_rva = qnav_find_free_cave(area, QNAV_HOOK_LEN, 0, 8);
-        if (!qn_cave_rva) {
-            L("hook: no free .text cave for qnav_hook (%u bytes)", (unsigned)QNAV_HOOK_LEN);
+        if (QNAV_HOOK_LEN > 0x600u) {
+            L("hook: qnav_hook too large for own slot (%u > 1536)", (unsigned)QNAV_HOOK_LEN);
             return 0;
         }
+        qn_cave_rva = QNAV_OWN_QN_RVA;
         unsigned char patched[1024], verify[1024];
         uint64_t cave_addr = QNAV_GAME_BASE + qn_cave_rva;
         if (!qnav_patch_cave_multi(patched, QNAV_HOOK_CAVE, QNAV_HOOK_LEN,
                                    QNAV_HOOK_REL_COUNT, QNAV_HOOK_REL_OFFS, QNAV_HOOK_REL_ADDENDS,
                                    cave_addr, ctrl_addr) ||
-            !wr_prot(cave_addr, patched, QNAV_HOOK_LEN) ||
+            !wr(cave_addr, patched, QNAV_HOOK_LEN) ||
             !rd(cave_addr, verify, QNAV_HOOK_LEN) ||
             memcmp(patched, verify, QNAV_HOOK_LEN) != 0) {
             L("hook: qnav cave write/verify failed @ 0x%llx", (unsigned long long)cave_addr);
             return 0;
         }
-        L("hook: installed qnav cave @ 0x%llx (%u bytes)", (unsigned long long)cave_addr, (unsigned)QNAV_HOOK_LEN);
+        L("hook: installed own-block qnav cave @ 0x%llx (%u bytes)", (unsigned long long)cave_addr, (unsigned)QNAV_HOOK_LEN);
     }
 
     uint64_t qn_obj = 0, qn_state_addr = 0;
@@ -1846,10 +2131,10 @@ static void apply_filter_to_game(int preset, int tier_idx, int edge_arrows,
     if (want_toast) {
         char line[128];
         if (pure_van) {
-            snprintf(line, sizeof line, "Quick + Vanilla | Vanilla (default)");
+            snprintf(line, sizeof line, "Quick | Game Default");
         } else if (preset == QNAV_PRESET_QUICK_VANILLA) {
             const char *ev_tag = ctx->veh_is_ev ? " [EV]" : "";
-            snprintf(line, sizeof line, "Quick + Vanilla%s (%d) | Quick | 360: %s",
+            snprintf(line, sizeof line, "Quick%s (%d) | Enhanced | 360: %s",
                      ev_tag, sel, edge_arrows ? "ON" : "OFF");
         } else if (preset == QNAV_PRESET_AUTO_TRANSIT) {
             snprintf(line, sizeof line, "%s (%d) | Cars: %s | 360: %s",
@@ -1913,6 +2198,14 @@ int main(void) {
             continue;
         }
 
+        cleanup_legacy_v010();
+
+        if (!own_ensure()) {
+            update_status((int)g_pid, 0, preset, tier_idx, edge_arrows, 0, g_last_model_hash, &ectx, 0, 0, 0, 0, 0, NULL, 0, "own_block_failed");
+            usleep(2000000);
+            continue;
+        }
+
         if (!install_hooks()) {
             update_status((int)g_pid, 0, preset, tier_idx, edge_arrows, 0, g_last_model_hash, &ectx, 0, 0, 0, 0, 0, NULL, 0, "hook_failed");
             usleep(2000000);
@@ -1937,7 +2230,8 @@ int main(void) {
         update_dropoff_active(&cfg, &ectx);
         L("veh: init hash=0x%x class=%s ev=%d", (unsigned)g_last_model_hash, qnav_veh_class_name(ectx.veh_class), (int)ectx.veh_is_ev);
         ps5_notice("HQ Quick Nav v" QNAV_VERSION,
-                   hm.ready ? "HQ UI Wheel + Native Prompts Active" : "Loaded — Waiting for gameplay HUD...");
+                   hm.ready ? "Hold D-Pad Down — L2/R2 Filter • X Mode • Touchpad 360°"
+                            : "Loaded — Waiting for gameplay HUD...");
 
         int prev_open = 0;
         int prev_l2 = 0, prev_r2 = 0, prev_cross = 0, prev_tp = 0;
@@ -1969,6 +2263,7 @@ int main(void) {
                     L("game: process ended");
                     hud_stop_thread();
                     g_active_pad_cave_rva = 0;
+                    g_own_ready = 0;
                     g_have_veh_pos = 0;
                     memset(&hm, 0, sizeof hm);
                     memset(&gm, 0, sizeof gm);
@@ -2040,7 +2335,8 @@ int main(void) {
                                     &cfg, &ectx, 1, 1, 0.0f, 0);
                     if (!announced_hud) {
                         announced_hud = 1;
-                        ps5_notice("HQ Quick Nav v" QNAV_VERSION, "Wheel HUD + Native Prompts Active");
+                        ps5_notice("HQ Quick Nav v" QNAV_VERSION,
+                                   "Hold D-Pad Down — L2/R2 Filter • X Mode • Touchpad 360°");
                     }
                 }
             }

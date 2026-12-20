@@ -121,11 +121,11 @@ struct qnav_preset_def {
 };
 
 static const struct qnav_preset_def QNAV_PRESETS[QNAV_PRESET_COUNT] = {
-    { "Quick + Vanilla", QNAV_QT_COUNT,   1 },
-    { "Auto & Transit",  QNAV_AT_COUNT,   1 },
-    { "Utilities",       QNAV_TIER_COUNT, 0 },
-    { "Exploration",     QNAV_TIER_COUNT, 1 },
-    { "Robberies",       QNAV_TIER_COUNT, 1 },
+    { "Quick",          QNAV_QT_COUNT,   1 },
+    { "Auto & Transit", QNAV_AT_COUNT,   1 },
+    { "Stores",         QNAV_TIER_COUNT, 0 },
+    { "Explore",        QNAV_TIER_COUNT, 1 },
+    { "Robberies",      QNAV_TIER_COUNT, 1 },
 };
 
 static inline int qnav_is_pure_vanilla(int preset, int tier_idx) {
@@ -616,11 +616,11 @@ static inline int qnav_format_prompt(char *out, size_t cap, int preset, int coun
     if (preset == QNAV_PRESET_QUICK_VANILLA) {
         if (tier_idx == QNAV_QT_VANILLA) {
             return snprintf(out, cap,
-                "Cycle  |  " QNAV_TOK_L2_R2 " Quick + Vanilla  |  " QNAV_TOK_CROSS " Vanilla");
+                "Cycle  |  " QNAV_TOK_L2_R2 " Quick  |  " QNAV_TOK_CROSS " Game Default");
         }
         const char *ev_tag = (ctx && ctx->veh_is_ev) ? " [EV]" : "";
         return snprintf(out, cap,
-            "Cycle  |  " QNAV_TOK_L2_R2 " Quick + Vanilla%s (%d)  |  " QNAV_TOK_CROSS " Quick  |  " QNAV_TOK_TOUCHPAD " 360: %s",
+            "Cycle  |  " QNAV_TOK_L2_R2 " Quick%s (%d)  |  " QNAV_TOK_CROSS " Enhanced  |  " QNAV_TOK_TOUCHPAD " 360: %s",
             ev_tag, count, edge_arrows ? "ON" : "OFF");
     }
 

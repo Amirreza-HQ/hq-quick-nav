@@ -38,6 +38,7 @@ static volatile int g_http_srv = -1;
 static pid_t g_pid = -1;
 static int g_mvfg_loader = 0;
 static int g_mvfg_auto = 0;
+static int g_fgng = 0;
 static int g_own_ready = 0;
 static uint64_t g_own_rva = QNAV_OWN_RVA;
 
@@ -67,6 +68,7 @@ struct live_status {
     int      selected_cnt;
     int      mvfg_loader;
     int      mvfg_auto;
+    int      fgng;
     uint32_t veh_hash;
     uint8_t  veh_class;
     uint8_t  veh_is_ev;
@@ -105,6 +107,7 @@ static void update_status(int pid, int qn_state, int preset, int tier_idx, int e
     g_stat.selected_cnt   = selected_cnt;
     g_stat.mvfg_loader    = g_mvfg_loader;
     g_stat.mvfg_auto      = g_mvfg_auto;
+    g_stat.fgng           = g_fgng;
     g_stat.veh_hash       = veh_hash;
     g_stat.veh_class      = ctx ? ctx->veh_class : 0;
     g_stat.veh_is_ev      = ctx ? ctx->veh_is_ev : 0;
@@ -218,7 +221,7 @@ static void *http_thread(void *arg) {
             "Connection: close\r\n\r\n"
             "version=%s pid=%d own_rva=0x%llx qn_state=%d preset=%d (%s) tier=%d edge=%d selected=%d "
             "veh_hash=0x%x veh_class=%s ev=%d dropoff=%d "
-            "mvfg_ldr=%d mvfg_auto=%d pad_calls=%llu foreach_calls=%llu shown=%u hidden=%u "
+            "mvfg_ldr=%d mvfg_auto=%d fgng=%d pad_calls=%llu foreach_calls=%llu shown=%u hidden=%u "
             "hud_ready=%d grc_fmt=0x%x render_calls=%u quads=%u rt=%ux%u passes=%u vp_rej=%u draws=%u note=%s\n---\n",
             QNAV_VERSION, st.pid,
             (unsigned long long)(g_own_ready ? g_own_rva : 0ULL),
@@ -226,7 +229,7 @@ static void *http_thread(void *arg) {
             st.selected_cnt,
             (unsigned)st.veh_hash, qnav_veh_class_name(st.veh_class),
             (int)st.veh_is_ev, (int)st.dropoff_active,
-            st.mvfg_loader, st.mvfg_auto,
+            st.mvfg_loader, st.mvfg_auto, st.fgng,
             (unsigned long long)st.pad_calls, (unsigned long long)st.foreach_calls,
             (unsigned)st.shown_calls, (unsigned)st.hidden_calls,
             st.hud_ready, (unsigned)st.grc_fmt, (unsigned)st.render_calls, (unsigned)st.quads_drawn,
@@ -329,11 +332,12 @@ static int wr_prot(uint64_t addr, const void *in, size_t len) {
     return ok;
 }
 
-static pid_t find_game_pid(int *mvfg_loader_out, int *mvfg_auto_out) {
+static pid_t find_game_pid(int *mvfg_loader_out, int *mvfg_auto_out, int *fgng_out) {
     int mib[3] = { CTL_KERN, KERN_PROC, KERN_PROC_PROC };
     size_t size = 0;
     if (mvfg_loader_out) *mvfg_loader_out = 0;
     if (mvfg_auto_out)   *mvfg_auto_out   = 0;
+    if (fgng_out)        *fgng_out        = 0;
     if (sysctl(mib, 3, NULL, &size, NULL, 0) != 0 || size == 0) return -1;
     size += size / 4;
     unsigned char *buf = malloc(size);
@@ -349,10 +353,33 @@ static pid_t find_game_pid(int *mvfg_loader_out, int *mvfg_auto_out) {
                 *mvfg_auto_out = 1;
             else if (mvfg_loader_out && strstr(p->ki_comm, "ps5-mvfg") != NULL)
                 *mvfg_loader_out = 1;
+            if (fgng_out && (strstr(p->ki_comm, "fg-ng") != NULL || strstr(p->ki_comm, "ps5-fg") != NULL))
+                *fgng_out = 1;
         }
     }
     free(buf);
     return pid;
+}
+
+static int fgng_status_settled(time_t attach_sec) {
+    struct stat st;
+    if (stat("/data/ps5-fg-ng/status.txt", &st) != 0)
+        return 0;
+    if (attach_sec > 0 && st.st_mtime < attach_sec - 2)
+        return 0;
+    FILE *f = fopen("/data/ps5-fg-ng/status.txt", "r");
+    if (!f) return 0;
+    char buf[8192];
+    int has_running = 0, has_pad = 0;
+    size_t n;
+    while ((n = fread(buf, 1, sizeof buf - 1, f)) > 0) {
+        buf[n] = 0;
+        if (strstr(buf, "state=running") != NULL) has_running = 1;
+        if (strstr(buf, "game_pad=") != NULL)     has_pad = 1;
+        if (has_running && has_pad) break;
+    }
+    fclose(f);
+    return has_running && has_pad;
 }
 
 struct qnav_persisted_state {
@@ -846,21 +873,57 @@ static int own_ensure(void) {
     return 0;
 }
 
-static int wait_for_game_and_mvfg(void) {
-    if (!g_mvfg_loader && !g_mvfg_auto) {
-        for (int i = 0; i < 600; i++) {
-            if (poll_stop_request()) return 0;
-            int mv_l = 0, mv_a = 0;
-            if (find_game_pid(&mv_l, &mv_a) != g_pid) return 0;
-            uint64_t got = 0;
-            if (rd(QNAV_GAME_BASE + QNAV_PAD_GOT_RVA, &got, 8) && is_pad_got_resolved(got)) {
-                L("attach: scePadReadState GOT resolved at 0x%llx", (unsigned long long)got);
-                return 1;
-            }
-            usleep(100000);
+static int wait_for_game_and_mvfg(time_t attach_sec) {
+    int got_ready = 0;
+    for (int i = 0; i < 600; i++) {
+        if (poll_stop_request()) return 0;
+        int mv_l = 0, mv_a = 0, fg = 0;
+        if (find_game_pid(&mv_l, &mv_a, &fg) != g_pid) return 0;
+        if (mv_l) g_mvfg_loader = 1;
+        if (mv_a) g_mvfg_auto = 1;
+        if (fg)   g_fgng = 1;
+        uint64_t got = 0;
+        if (rd(QNAV_GAME_BASE + QNAV_PAD_GOT_RVA, &got, 8) && is_pad_got_resolved(got)) {
+            L("attach: scePadReadState GOT resolved at 0x%llx", (unsigned long long)got);
+            got_ready = 1;
+            break;
         }
-        return 0;
+        usleep(100000);
     }
+    if (!got_ready) return 0;
+
+    if (g_fgng) {
+        uint64_t got = 0;
+        if (rd(QNAV_GAME_BASE + QNAV_PAD_GOT_RVA, &got, 8) &&
+            got >= 0x800000000ULL && got < 0x801000000ULL &&
+            !fgng_status_settled(attach_sec)) {
+            L("attach: ps5-fg-ng detected; waiting up to 18s for its pad hook/startup...");
+            for (int i = 0; i < 180; i++) {
+                if (poll_stop_request()) return 0;
+                int mv_l = 0, mv_a = 0, fg = 0;
+                if (find_game_pid(&mv_l, &mv_a, &fg) != g_pid) return 0;
+                uint64_t cur = 0;
+                if (rd(QNAV_GAME_BASE + QNAV_PAD_GOT_RVA, &cur, 8) &&
+                    is_pad_got_resolved(cur) &&
+                    (cur < 0x800000000ULL || cur >= 0x801000000ULL)) {
+                    L("attach: ps5-fg-ng pad hook settled at 0x%llx; pausing 1.0s", (unsigned long long)cur);
+                    break;
+                }
+                if (fgng_status_settled(attach_sec)) {
+                    L("attach: ps5-fg-ng status settled; pausing 1.0s");
+                    break;
+                }
+                usleep(100000);
+            }
+            for (int w = 0; w < 10; w++) {
+                if (poll_stop_request()) return 0;
+                usleep(100000);
+            }
+        }
+    }
+
+    if (!g_mvfg_loader && !g_mvfg_auto)
+        return 1;
 
     L("attach: ps5-mvfg detected (loader=%d auto=%d); waiting for init...", g_mvfg_loader, g_mvfg_auto);
     uint64_t start_ms = now_ms();
@@ -869,8 +932,8 @@ static int wait_for_game_and_mvfg(void) {
 
     for (int i = 0; i < 3000; i++) {
         if (poll_stop_request()) return 0;
-        int mv_ldr = 0, mv_auto = 0;
-        if (find_game_pid(&mv_ldr, &mv_auto) != g_pid) return 0;
+        int mv_ldr = 0, mv_auto = 0, fg = 0;
+        if (find_game_pid(&mv_ldr, &mv_auto, &fg) != g_pid) return 0;
         if (mv_ldr) saw_loader = 1;
 
         uint64_t as_magic = 0, as_run = 1, as_called = 0, got = 0;
@@ -2267,8 +2330,8 @@ int main(void) {
 
     /* Stage 1 notification: immediate confirmation that the payload was loaded cleanly. */
     {
-        int ml = 0, ma = 0;
-        pid_t early_pid = find_game_pid(&ml, &ma);
+        int ml = 0, ma = 0, fg = 0;
+        pid_t early_pid = find_game_pid(&ml, &ma, &fg);
         ps5_notice("HQ Quick Nav v" QNAV_VERSION,
                    (early_pid > 0) ? "Loaded — Attaching to GTA VI..."
                                    : "Loaded — Waiting for GTA VI...");
@@ -2277,15 +2340,17 @@ int main(void) {
     for (;;) {
         if (poll_stop_request()) goto exit_clean;
 
-        g_pid = find_game_pid(&g_mvfg_loader, &g_mvfg_auto);
+        g_pid = find_game_pid(&g_mvfg_loader, &g_mvfg_auto, &g_fgng);
         if (g_pid <= 0) {
             update_status(-1, 0, preset, tier_idx, edge_arrows, 0, g_last_model_hash, &ectx, 0, 0, 0, 0, 0, NULL, 0, "waiting_game");
             usleep(500000);
             continue;
         }
 
-        L("game: found eboot.bin pid=%d (mvfg_ldr=%d mvfg_auto=%d)", (int)g_pid, g_mvfg_loader, g_mvfg_auto);
-        if (!wait_for_game_and_mvfg()) {
+        time_t attach_sec = time(NULL);
+        L("game: found eboot.bin pid=%d (mvfg_ldr=%d mvfg_auto=%d fgng=%d)",
+          (int)g_pid, g_mvfg_loader, g_mvfg_auto, g_fgng);
+        if (!wait_for_game_and_mvfg(attach_sec)) {
             if (poll_stop_request()) goto exit_clean;
             g_pid = -1;
             usleep(300000);
@@ -2353,8 +2418,8 @@ int main(void) {
 
             if (++health_ticks >= 25) {
                 health_ticks = 0;
-                int mv_l = 0, mv_a = 0;
-                if (find_game_pid(&mv_l, &mv_a) != g_pid) {
+                int mv_l = 0, mv_a = 0, fg = 0;
+                if (find_game_pid(&mv_l, &mv_a, &fg) != g_pid) {
                     L("game: process ended");
                     hud_stop_thread();
                     g_active_pad_cave_rva = 0;

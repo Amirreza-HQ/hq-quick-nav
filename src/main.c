@@ -361,27 +361,6 @@ static pid_t find_game_pid(int *mvfg_loader_out, int *mvfg_auto_out, int *fgng_o
     return pid;
 }
 
-static int fgng_status_settled(time_t attach_sec) {
-    struct stat st;
-    if (stat("/data/ps5-fg-ng/status.txt", &st) != 0)
-        return 0;
-    if (attach_sec > 0 && st.st_mtime < attach_sec - 2)
-        return 0;
-    FILE *f = fopen("/data/ps5-fg-ng/status.txt", "r");
-    if (!f) return 0;
-    char buf[8192];
-    int has_running = 0, has_pad = 0;
-    size_t n;
-    while ((n = fread(buf, 1, sizeof buf - 1, f)) > 0) {
-        buf[n] = 0;
-        if (strstr(buf, "state=running") != NULL) has_running = 1;
-        if (strstr(buf, "game_pad=") != NULL)     has_pad = 1;
-        if (has_running && has_pad) break;
-    }
-    fclose(f);
-    return has_running && has_pad;
-}
-
 struct qnav_persisted_state {
     int tier[QNAV_PRESET_COUNT];
     int edge[QNAV_PRESET_COUNT];
@@ -896,27 +875,14 @@ static int wait_for_game_and_mvfg(time_t attach_sec) {
         uint64_t got = 0;
         if (rd(QNAV_GAME_BASE + QNAV_PAD_GOT_RVA, &got, 8) &&
             got >= 0x800000000ULL && got < 0x801000000ULL &&
-            !fgng_status_settled(attach_sec)) {
-            L("attach: ps5-fg-ng detected; waiting up to 18s for its pad hook/startup...");
-            for (int i = 0; i < 180; i++) {
+            (time(NULL) - attach_sec) < 10) {
+            /* Short 1.5s settle so fgng's probe core-load finishes, while still hooking
+             * before fgng's ~t+13s game_pad hook (keeps fgng in proven controller hooked 0 mode). */
+            L("attach: ps5-fg-ng detected; pausing 1.5s before hooking (keeping fgng game_pad off)");
+            for (int w = 0; w < 15; w++) {
                 if (poll_stop_request()) return 0;
                 int mv_l = 0, mv_a = 0, fg = 0;
                 if (find_game_pid(&mv_l, &mv_a, &fg) != g_pid) return 0;
-                uint64_t cur = 0;
-                if (rd(QNAV_GAME_BASE + QNAV_PAD_GOT_RVA, &cur, 8) &&
-                    is_pad_got_resolved(cur) &&
-                    (cur < 0x800000000ULL || cur >= 0x801000000ULL)) {
-                    L("attach: ps5-fg-ng pad hook settled at 0x%llx; pausing 1.0s", (unsigned long long)cur);
-                    break;
-                }
-                if (fgng_status_settled(attach_sec)) {
-                    L("attach: ps5-fg-ng status settled; pausing 1.0s");
-                    break;
-                }
-                usleep(100000);
-            }
-            for (int w = 0; w < 10; w++) {
-                if (poll_stop_request()) return 0;
                 usleep(100000);
             }
         }

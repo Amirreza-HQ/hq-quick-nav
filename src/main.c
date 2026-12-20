@@ -1826,6 +1826,8 @@ static int install_hooks(void) {
     if (have_existing && ctrl.pad_cave_rva == pad_rva) {
         unsigned char existing[512];
         int got_points_to_cave = (cur_got == QNAV_GAME_BASE + pad_rva);
+        int chained_behind_sibling = (!got_points_to_cave && cur_got < 0x800000000ULL &&
+                                      is_pad_got_resolved(ctrl.orig_pad));
         if (same_abi && PAD_HOOK_LEN <= sizeof existing &&
             rd(QNAV_GAME_BASE + pad_rva, existing, PAD_HOOK_LEN) &&
             qnav_cave_matches_multi(existing, PAD_HOOK_CAVE, PAD_HOOK_LEN,
@@ -1833,13 +1835,22 @@ static int install_hooks(void) {
                                     QNAV_GAME_BASE + pad_rva, ctrl_addr)) {
             pad_cave_rva = pad_rva;
             pad_reattached = 1;
-            need_pad_got_write = !got_points_to_cave;
             if (got_points_to_cave) {
+                need_pad_got_write = 0;
                 L("hook: reattached own-block pad cave @ 0x%llx (orig_pad=0x%llx)",
                   (unsigned long long)(QNAV_GAME_BASE + pad_cave_rva),
                   (unsigned long long)ctrl.orig_pad);
+            } else if (chained_behind_sibling) {
+                /* Another mod (e.g. Cash Control / fgng) is already chained ahead of us;
+                 * never overwrite orig_pad or GOT (prevents mutual-recursion stack overflow). */
+                need_pad_got_write = 0;
+                L("hook: reattached own-block pad cave @ 0x%llx (chained behind 0x%llx, orig_pad=0x%llx)",
+                  (unsigned long long)(QNAV_GAME_BASE + pad_cave_rva),
+                  (unsigned long long)cur_got,
+                  (unsigned long long)ctrl.orig_pad);
             } else {
-                L("hook: reusing own-block pad cave @ 0x%llx and re-chaining GOT (orig=0x%llx)",
+                need_pad_got_write = 1;
+                L("hook: reusing own-block pad cave @ 0x%llx and re-chaining raw .sprx GOT (orig=0x%llx)",
                   (unsigned long long)(QNAV_GAME_BASE + pad_cave_rva),
                   (unsigned long long)cur_got);
             }
@@ -1849,6 +1860,13 @@ static int install_hooks(void) {
             if (!wr_prot(got_addr, &ctrl.orig_pad, 8)) return 0;
             cur_got = ctrl.orig_pad;
             usleep(50000);
+        } else if (chained_behind_sibling) {
+            /* Upgrading stale cave while another mod sits ahead in the chain: preserve orig_pad & GOT. */
+            need_pad_got_write = 0;
+            L("hook: upgrading own-block pad cave @ 0x%llx in-place (chained behind 0x%llx, orig_pad=0x%llx)",
+              (unsigned long long)(QNAV_GAME_BASE + pad_rva),
+              (unsigned long long)cur_got,
+              (unsigned long long)ctrl.orig_pad);
         }
     }
 

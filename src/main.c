@@ -882,7 +882,11 @@ static int wait_for_game_and_mvfg(void) {
         if (as_magic == MVFG_AS_MAGIC && as_called == 1 && as_run == 0) {
             if (loader_done_at == 0) loader_done_at = now_ms();
             if (is_pad_got_resolved(got) && (got < 0x800000000ULL || got >= 0x801000000ULL)) {
-                L("attach: ps5-mvfg settled at 0x%llx", (unsigned long long)got);
+                L("attach: ps5-mvfg settled at 0x%llx; pausing 1.5s for sibling payloads", (unsigned long long)got);
+                for (int w = 0; w < 15; w++) {
+                    if (poll_stop_request()) return 0;
+                    usleep(100000);
+                }
                 return 1;
             }
             if (now_ms() - loader_done_at >= 3000ULL) return 1;
@@ -1447,11 +1451,13 @@ static void hud_init(struct qnav_hud_mgr *hm, const struct qnav_cfg *cfg, int qu
     }
     L("hud: static 1024x1024 textures uploaded natively via CreateTexture");
 
-    /* Patch HAL::Flush call site 0x00913490 -> render cave */
-    const unsigned char vanilla_call[5] = { 0xE8u, 0x3Bu, 0xF2u, 0xFFu, 0xFFu };
+    /* Patch HAL::Flush call site 0x00913490 -> render cave (supports chaining behind existing call rel32) */
     unsigned char cur_call[5], new_call[5], chk_call[5];
     uint64_t cave_addr = QNAV_GAME_BASE + render_cave_rva;
-    if (rd(QNAV_FLUSH_CALL_ADDR, cur_call, 5) && memcmp(cur_call, vanilla_call, 5) == 0) {
+    uint64_t cur_target = 0;
+    if (rd(QNAV_FLUSH_CALL_ADDR, cur_call, 5) &&
+        qnav_decode_call_rel32(cur_call, QNAV_FLUSH_CALL_ADDR, &cur_target) &&
+        cur_target != cave_addr) {
         if (!qnav_encode_call_rel32(new_call, QNAV_FLUSH_CALL_ADDR, cave_addr) ||
             !wr_prot(QNAV_FLUSH_CALL_ADDR, new_call, 5) ||
             !rd(QNAV_FLUSH_CALL_ADDR, chk_call, 5) ||
@@ -1459,8 +1465,9 @@ static void hud_init(struct qnav_hud_mgr *hm, const struct qnav_cfg *cfg, int qu
             L("hud: failed to patch flush call @ 0x%llx", (unsigned long long)QNAV_FLUSH_CALL_ADDR);
             return;
         }
-        L("hud: patched flush call 0x%llx -> 0x%llx",
-          (unsigned long long)QNAV_FLUSH_CALL_ADDR, (unsigned long long)cave_addr);
+        L("hud: patched flush call 0x%llx -> 0x%llx (prev=0x%llx)",
+          (unsigned long long)QNAV_FLUSH_CALL_ADDR, (unsigned long long)cave_addr,
+          (unsigned long long)cur_target);
     }
 
     hm->tex_ok = 1;
@@ -1544,6 +1551,8 @@ static void hud_push_target(int want_open, int preset, int tier_idx, int edge_ar
 static void *hud_anim_thread(void *arg) {
     struct qnav_hud_mgr *hm = (struct qnav_hud_mgr *)arg;
     uint32_t seen_tab = 0, seen_pulse = 0, seen_dirty = 0;
+    struct qnav_hud_quad prev_quads[QNAV_HUD_QUAD_COUNT];
+    int have_prev_quads = 0;
 
     for (;;) {
         struct qnav_hud_target tgt;
@@ -1616,12 +1625,18 @@ static void *hud_anim_thread(void *arg) {
         }
 
         if (hm->open_t > 0.005f || prev_open_t > 0.005f) {
-            /* PURE spring + 1,008-byte quad upload only! ZERO pixel rasterization or VRAM copy here! */
+            /* PURE spring + 1,008-byte quad upload only when changed (0 steady-state traffic)! */
             struct qnav_hud_quad quads[QNAV_HUD_QUAD_COUNT];
             qnav_hud_layout_wheel(quads, hm->tex[0].tex_ui, hm->tex[1].tex_ui, hm->tex[2].tex_ui,
                                   hm->open_t, hm->anim_angle, hm->snap_pulse, tgt.preset, tgt.ui_pos);
-            (void)wr(QNAV_GAME_BASE + own_hud_rva() + offsetof(struct qnav_hud_blk, quads),
-                     quads, sizeof quads);
+            if (!have_prev_quads || memcmp(quads, prev_quads, sizeof quads) != 0) {
+                (void)wr(QNAV_GAME_BASE + own_hud_rva() + offsetof(struct qnav_hud_blk, quads),
+                         quads, sizeof quads);
+                memcpy(prev_quads, quads, sizeof quads);
+                have_prev_quads = 1;
+            }
+            if (hm->open_t <= 0.005f)
+                have_prev_quads = 0;
         }
 
         int active = tgt.want_open || rot_anim || (hm->snap_pulse > 0.005f) ||
@@ -1639,6 +1654,7 @@ static void *hud_hub_thread(void *arg) {
     int last_preset = -1, last_tier = -1, last_edge = -1;
     int last_cnt = -1, last_ev = -1, last_drop = -1;
     uint32_t seen_dirty = 0;
+    int logged_first = 0;
 
     for (;;) {
         struct qnav_hud_target tgt;
@@ -1676,8 +1692,12 @@ static void *hud_hub_thread(void *arg) {
             st.dropoff_active = tgt.dropoff_active;
 
             qnav_hud_draw_hub(g_hub_px, hm->tex[2].w, hm->tex[2].h, &st);
-            (void)wr_gpu(hm->tex[2].px_mem, g_hub_px,
-                         (size_t)hm->tex[2].w * (size_t)hm->tex[2].h * 4u);
+            int uok = wr_gpu(hm->tex[2].px_mem, g_hub_px,
+                             (size_t)hm->tex[2].w * (size_t)hm->tex[2].h * 4u);
+            if (!logged_first) {
+                logged_first = 1;
+                L("hud: first hub upload (preset=%d cnt=%d ok=%d)", tgt.preset, tgt.marker_cnt, uok);
+            }
         }
 
         usleep(tgt.want_open ? 12000 : 40000);
@@ -2245,6 +2265,15 @@ int main(void) {
     struct qnav_gxt_mgr gm;
     memset(&gm, 0, sizeof gm);
 
+    /* Stage 1 notification: immediate confirmation that the payload was loaded cleanly. */
+    {
+        int ml = 0, ma = 0;
+        pid_t early_pid = find_game_pid(&ml, &ma);
+        ps5_notice("HQ Quick Nav v" QNAV_VERSION,
+                   (early_pid > 0) ? "Loaded — Attaching to GTA VI..."
+                                   : "Loaded — Waiting for GTA VI...");
+    }
+
     for (;;) {
         if (poll_stop_request()) goto exit_clean;
 
@@ -2294,9 +2323,10 @@ int main(void) {
         poll_player_vehicle(&cfg, &ectx);
         update_dropoff_active(&cfg, &ectx);
         L("veh: init hash=0x%x class=%s ev=%d", (unsigned)g_last_model_hash, qnav_veh_class_name(ectx.veh_class), (int)ectx.veh_is_ev);
-        ps5_notice("HQ Quick Nav v" QNAV_VERSION,
-                   hm.ready ? "Hold D-Pad Down — L2/R2 Filter • X Mode • Touchpad 360°"
-                            : "Loaded — Waiting for gameplay HUD...");
+        if (hm.ready) {
+            ps5_notice("HQ Quick Nav v" QNAV_VERSION,
+                       "Active — Hold D-Pad Down (L2/R2 Filter • X Mode • Touchpad 360°)");
+        }
 
         int prev_open = 0;
         int prev_l2 = 0, prev_r2 = 0, prev_cross = 0, prev_tp = 0;
@@ -2335,12 +2365,13 @@ int main(void) {
                     g_pid = -1;
                     break;
                 }
-                /* Live self-healing watchdog: re-chain scePadReadState GOT if rtld overwrote it. */
+                /* Live self-healing watchdog: ONLY re-chain if rtld reset GOT to a real .sprx address
+                 * (>= 0x800000000) — never re-chain over another mod's hook (prevents recursion!). */
                 if (g_active_pad_cave_rva != 0) {
                     uint64_t cur_got = 0;
                     uint64_t expected_got = QNAV_GAME_BASE + g_active_pad_cave_rva;
                     if (rd(QNAV_GAME_BASE + QNAV_PAD_GOT_RVA, &cur_got, 8) &&
-                        cur_got != expected_got && is_pad_got_resolved(cur_got)) {
+                        cur_got != expected_got && cur_got >= 0x800000000ULL) {
                         (void)wr(QNAV_GAME_BASE + own_ctrl_rva() + offsetof(struct qnav_ctrl, orig_pad),
                                  &cur_got, 8);
                         if (wr_prot(QNAV_GAME_BASE + QNAV_PAD_GOT_RVA, &expected_got, 8)) {
@@ -2401,7 +2432,7 @@ int main(void) {
                     if (!announced_hud) {
                         announced_hud = 1;
                         ps5_notice("HQ Quick Nav v" QNAV_VERSION,
-                                   "Hold D-Pad Down — L2/R2 Filter • X Mode • Touchpad 360°");
+                                   "Active — Hold D-Pad Down (L2/R2 Filter • X Mode • Touchpad 360°)");
                     }
                 }
             }
@@ -2425,10 +2456,9 @@ int main(void) {
                 prev_cross = cross_down;
                 prev_tp = tp_down;
                 set_ctrl_u32(offsetof(struct qnav_ctrl, mask_buttons), QNAV_BTN_MASK_IDLE);
-                /* Push wheel target FIRST (no double-dirty) so wheel pops in instantaneously! */
-                hud_push_target(1, preset, tier_idx, edge_arrows, selected_cnt, &cfg, &ectx, 1, 1, 0.55f, 0);
+                /* Compute true selected_cnt FIRST, then push wheel target ONCE (avoids double 1 MiB VRAM burst). */
                 apply_filter_to_game(preset, tier_idx, edge_arrows, &cfg, &ectx, &hm, 1, &selected_cnt, 0);
-                hud_push_target(1, preset, tier_idx, edge_arrows, selected_cnt, &cfg, &ectx, 0, 0, 0.0f, 0);
+                hud_push_target(1, preset, tier_idx, edge_arrows, selected_cnt, &cfg, &ectx, 1, 1, 0.55f, 0);
                 last_refresh_ms = t_loop;
                 L("qn: opened (preset=%d %s tier=%d edge=%d sel=%d veh=0x%x/%s ev=%d drop=%d last_vb=%d)",
                   preset, QNAV_PRESETS[preset].name, tier_idx, edge_arrows, selected_cnt,

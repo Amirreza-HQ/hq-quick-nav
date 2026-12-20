@@ -45,9 +45,11 @@ Everything stays strictly limited to what you've already discovered in your save
 
 ## Preview
 
-> *Gameplay demo clip and live PS5 screenshots coming shortly!*
-
-Each tagged release on the [Releases page](https://github.com/Amirreza-HQ/hq-quick-nav/releases/latest) also includes rendered preview images of the 1024×1024 radial wheel.
+<p align="center">
+  <img src="docs/demo.webp" width="100%" alt="HQ Quick Nav live PS5 demo — radial wheel filtering and native DualSense prompts">
+  <br>
+  <sub><b>Live Demo</b> — switching smoothly across Quick, Auto &amp; Transit, Stores, Explore, and Robberies with native DualSense prompts and 360° edge arrows</sub>
+</p>
 
 ---
 

@@ -608,12 +608,14 @@ struct qnav_gxt_mgr {
     char last_markers[QNAV_GXT_BUF_CAP];
 };
 
-static void gxt_init(struct qnav_gxt_mgr *gm) {
+static void gxt_init(struct qnav_gxt_mgr *gm, int quiet) {
     memset(gm, 0, sizeof *gm);
     uint64_t vt = 0;
     if (!rd(QNAV_GXT_BANK_BASE, &vt, 8) || vt != QNAV_GXT_BANK_VTABLE) {
-        L("gxt: bank @ 0x%llx vt=0x%llx mismatch; native prompts disabled",
-          (unsigned long long)QNAV_GXT_BANK_BASE, (unsigned long long)vt);
+        if (!quiet) {
+            L("gxt: bank @ 0x%llx vt=0x%llx mismatch; native prompts waiting",
+              (unsigned long long)QNAV_GXT_BANK_BASE, (unsigned long long)vt);
+        }
         return;
     }
     gm->bank_ok = 1;
@@ -929,7 +931,7 @@ static int hud_create_tex_slot(int idx, uint32_t w, uint32_t h, uint64_t tm, uin
     return 1;
 }
 
-static void hud_init(struct qnav_hud_mgr *hm, const struct qnav_cfg *cfg) {
+static void hud_init(struct qnav_hud_mgr *hm, const struct qnav_cfg *cfg, int quiet) {
     memset(hm, 0, sizeof *hm);
     hm->last_preset = -1;
     hm->last_tier = -1;
@@ -961,8 +963,10 @@ static void hud_init(struct qnav_hud_mgr *hm, const struct qnav_cfg *cfg) {
         }
     }
     if (!hal || !tm) {
-        L("hud: Scaleform HAL/TM not found (hal=0x%llx tm=0x%llx)",
-          (unsigned long long)hal, (unsigned long long)tm);
+        if (!quiet) {
+            L("hud: Scaleform HAL/TM not found (hal=0x%llx tm=0x%llx); will retry in-game",
+              (unsigned long long)hal, (unsigned long long)tm);
+        }
         return;
     }
 
@@ -1806,17 +1810,33 @@ int main(void) {
             continue;
         }
 
-        hud_init(&hm, &cfg);
-        gxt_init(&gm);
-        hud_start_thread(&hm);
+        /* Cold-boot safe: only run hud_init immediately when GTA VI gameplay loop is already ticking;
+         * otherwise wait quietly and auto-initialize as soon as foreach_calls >= 5. */
+        memset(&hm, 0, sizeof hm);
+        memset(&gm, 0, sizeof gm);
+        struct qnav_ctrl init_ctrl;
+        memset(&init_ctrl, 0, sizeof init_ctrl);
+        (void)rd(QNAV_GAME_BASE + QNAV_CTRL_RVA, &init_ctrl, 0x80);
+        if (cfg.hud_enabled && init_ctrl.foreach_calls >= 5u) {
+            hud_init(&hm, &cfg, 0);
+        } else if (cfg.hud_enabled) {
+            L("hud: waiting for GTA VI gameplay loop before initializing wheel HUD...");
+        }
+        gxt_init(&gm, 1);
+        if (hm.ready) hud_start_thread(&hm);
         poll_player_vehicle(&cfg, &ectx);
         update_dropoff_active(&cfg, &ectx);
         L("veh: init hash=0x%x class=%s ev=%d", (unsigned)g_last_model_hash, qnav_veh_class_name(ectx.veh_class), (int)ectx.veh_is_ev);
-        ps5_notice("HQ Quick Nav v" QNAV_VERSION, hm.ready ? "HQ UI Wheel + Native Prompts Active" : "Active — Hold D-Pad Down + L2/R2");
+        ps5_notice("HQ Quick Nav v" QNAV_VERSION,
+                   hm.ready ? "HQ UI Wheel + Native Prompts Active" : "Loaded — Waiting for gameplay HUD...");
 
         int prev_open = 0;
         int prev_l2 = 0, prev_r2 = 0, prev_cross = 0, prev_tp = 0;
         uint64_t last_refresh_ms = 0;
+        uint64_t last_hud_retry_ms = 0;
+        uint64_t last_gxt_retry_ms = 0;
+        int hud_attempts = (cfg.hud_enabled && init_ctrl.foreach_calls >= 5u) ? 1 : 0;
+        int announced_hud = hm.ready ? 1 : 0;
         int health_ticks = 0;
         int bg_scan_ticks = 0;
 
@@ -1839,6 +1859,8 @@ int main(void) {
                 if (find_game_pid(&mv_l, &mv_a) != g_pid) {
                     L("game: process ended");
                     hud_stop_thread();
+                    memset(&hm, 0, sizeof hm);
+                    memset(&gm, 0, sizeof gm);
                     g_pid = -1;
                     break;
                 }
@@ -1880,6 +1902,27 @@ int main(void) {
             int cross_down = ((ctrl.raw_buttons & QNAV_BTN_CROSS) != 0);
             int tp_down    = ((ctrl.raw_buttons & QNAV_BTN_TOUCHPAD) != 0);
             uint64_t t_loop = now_ms();
+
+            /* Cold-boot auto-init: retry HUD & GXT2 "Markers" prompts quietly once in-game. */
+            if (!hm.ready && cfg.hud_enabled && ctrl.foreach_calls >= 5u &&
+                hud_attempts < 30 && (t_loop - last_hud_retry_ms >= 2000ULL)) {
+                last_hud_retry_ms = t_loop;
+                hud_attempts++;
+                hud_init(&hm, &cfg, hud_attempts > 1 ? 1 : 0);
+                if (hm.ready) {
+                    hud_start_thread(&hm);
+                    hud_push_target(is_open, preset, tier_idx, edge_arrows, selected_cnt,
+                                    &cfg, &ectx, 1, 1, 0.0f, 0);
+                    if (!announced_hud) {
+                        announced_hud = 1;
+                        ps5_notice("HQ Quick Nav v" QNAV_VERSION, "Wheel HUD + Native Prompts Active");
+                    }
+                }
+            }
+            if (!gm.bank_ok && (t_loop - last_gxt_retry_ms >= 2000ULL)) {
+                last_gxt_retry_ms = t_loop;
+                gxt_init(&gm, 1);
+            }
 
             if (is_open && !prev_open) {
                 if (qn_obj > 0x100000ULL) {

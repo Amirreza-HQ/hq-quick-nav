@@ -473,18 +473,32 @@ static int load_or_create_cfg(struct qnav_cfg *cfg, time_t *seen_mtime, int forc
     return 1;
 }
 
+/* Returns 1 only when scePadReadState GOT holds a resolved .sprx pointer (>=4 GiB)
+ * or an existing .text cave hook — rejects 0 and unresolved PLT lazy-binding stubs! */
+static int is_pad_got_resolved(uint64_t got) {
+    if (got >= 0x100000000ULL)
+        return 1;
+    if (got >= QNAV_GAME_BASE + QNAV_CA_LO && got < QNAV_GAME_BASE + QNAV_CA_HI)
+        return 1;
+    return 0;
+}
+
+static uint64_t g_active_pad_cave_rva = 0;
+
 static int wait_for_game_and_mvfg(void) {
     if (!g_mvfg_loader && !g_mvfg_auto) {
-        for (int i = 0; i < 50; i++) {
+        for (int i = 0; i < 600; i++) {
             if (poll_stop_request()) return 0;
             int mv_l = 0, mv_a = 0;
             if (find_game_pid(&mv_l, &mv_a) != g_pid) return 0;
             uint64_t got = 0;
-            if (rd(QNAV_GAME_BASE + QNAV_PAD_GOT_RVA, &got, 8) && got != 0)
+            if (rd(QNAV_GAME_BASE + QNAV_PAD_GOT_RVA, &got, 8) && is_pad_got_resolved(got)) {
+                L("attach: scePadReadState GOT resolved at 0x%llx", (unsigned long long)got);
                 return 1;
+            }
             usleep(100000);
         }
-        return 1;
+        return 0;
     }
 
     L("attach: ps5-mvfg detected (loader=%d auto=%d); waiting for init...", g_mvfg_loader, g_mvfg_auto);
@@ -506,7 +520,7 @@ static int wait_for_game_and_mvfg(void) {
 
         if (as_magic == MVFG_AS_MAGIC && as_called == 1 && as_run == 0) {
             if (loader_done_at == 0) loader_done_at = now_ms();
-            if (got != 0 && (got < 0x800000000ULL || got >= 0x801000000ULL)) {
+            if (is_pad_got_resolved(got) && (got < 0x800000000ULL || got >= 0x801000000ULL)) {
                 L("attach: ps5-mvfg settled at 0x%llx", (unsigned long long)got);
                 return 1;
             }
@@ -1351,17 +1365,19 @@ static int install_hooks(void) {
 
     /* ---- 1) scePadReadState GOT hook ---- */
     uint64_t cur_got = 0;
-    if (!rd(got_addr, &cur_got, 8) || cur_got == 0) {
-        L("hook: scePadReadState GOT unreadable");
+    if (!rd(got_addr, &cur_got, 8) || !is_pad_got_resolved(cur_got)) {
+        L("hook: scePadReadState GOT not resolved yet (cur=0x%llx); retrying",
+          (unsigned long long)cur_got);
         return 0;
     }
 
     int pad_reattached = 0;
+    int need_pad_got_write = 1;
     uint64_t pad_cave_rva = 0;
     if (have_existing && ctrl.pad_cave_rva >= QNAV_CA_LO &&
-        ctrl.pad_cave_rva + PAD_HOOK_LEN <= QNAV_CA_HI &&
-        cur_got == QNAV_GAME_BASE + ctrl.pad_cave_rva) {
+        ctrl.pad_cave_rva + PAD_HOOK_LEN <= QNAV_CA_HI) {
         unsigned char existing[512];
+        int got_points_to_cave = (cur_got == QNAV_GAME_BASE + ctrl.pad_cave_rva);
         if (same_abi && PAD_HOOK_LEN <= sizeof existing &&
             rd(QNAV_GAME_BASE + ctrl.pad_cave_rva, existing, PAD_HOOK_LEN) &&
             qnav_cave_matches_multi(existing, PAD_HOOK_CAVE, PAD_HOOK_LEN,
@@ -1369,10 +1385,17 @@ static int install_hooks(void) {
                                     QNAV_GAME_BASE + ctrl.pad_cave_rva, ctrl_addr)) {
             pad_cave_rva = ctrl.pad_cave_rva;
             pad_reattached = 1;
-            L("hook: reattached pad cave @ 0x%llx (orig_pad=0x%llx)",
-              (unsigned long long)(QNAV_GAME_BASE + pad_cave_rva),
-              (unsigned long long)ctrl.orig_pad);
-        } else if (ctrl.orig_pad != 0) {
+            need_pad_got_write = !got_points_to_cave;
+            if (got_points_to_cave) {
+                L("hook: reattached pad cave @ 0x%llx (orig_pad=0x%llx)",
+                  (unsigned long long)(QNAV_GAME_BASE + pad_cave_rva),
+                  (unsigned long long)ctrl.orig_pad);
+            } else {
+                L("hook: reusing pad cave @ 0x%llx and re-chaining GOT (orig=0x%llx)",
+                  (unsigned long long)(QNAV_GAME_BASE + pad_cave_rva),
+                  (unsigned long long)cur_got);
+            }
+        } else if (got_points_to_cave && ctrl.orig_pad != 0) {
             L("hook: restoring old pad GOT (v%u -> v%u) -> 0x%llx",
               (unsigned)ctrl.version, (unsigned)QNAV_CTRL_ABI_VER, (unsigned long long)ctrl.orig_pad);
             if (!wr_prot(got_addr, &ctrl.orig_pad, 8)) return 0;
@@ -1497,7 +1520,7 @@ static int install_hooks(void) {
     fresh.edge_arrows                   = 0u;
     fresh.orig_foreach                  = QNAV_ORIG_FOREACH_ADDR;
     fresh.orig_cb                       = QNAV_ORIG_CB_ADDR;
-    fresh.orig_pad                      = pad_reattached ? ctrl.orig_pad : cur_got;
+    fresh.orig_pad                      = (!need_pad_got_write) ? ctrl.orig_pad : cur_got;
     fresh.pad_cave_rva                  = pad_cave_rva;
     fresh.qn_cave_rva                   = qn_cave_rva;
     fresh.pad_active                    = 1u;
@@ -1515,7 +1538,7 @@ static int install_hooks(void) {
         return 0;
     }
 
-    if (!pad_reattached) {
+    if (need_pad_got_write) {
         uint64_t new_got = QNAV_GAME_BASE + pad_cave_rva;
         if (!wr_prot(got_addr, &new_got, 8)) {
             L("hook: failed to update scePadReadState GOT");
@@ -1524,6 +1547,7 @@ static int install_hooks(void) {
         L("hook: chained scePadReadState GOT -> 0x%llx (orig=0x%llx)",
           (unsigned long long)new_got, (unsigned long long)cur_got);
     }
+    g_active_pad_cave_rva = pad_cave_rva;
 
     if (!qn_reattached) {
         unsigned char new_call[5], check[5];
@@ -1859,10 +1883,25 @@ int main(void) {
                 if (find_game_pid(&mv_l, &mv_a) != g_pid) {
                     L("game: process ended");
                     hud_stop_thread();
+                    g_active_pad_cave_rva = 0;
                     memset(&hm, 0, sizeof hm);
                     memset(&gm, 0, sizeof gm);
                     g_pid = -1;
                     break;
+                }
+                /* Live self-healing watchdog: re-chain scePadReadState GOT if rtld overwrote it. */
+                if (g_active_pad_cave_rva != 0) {
+                    uint64_t cur_got = 0;
+                    uint64_t expected_got = QNAV_GAME_BASE + g_active_pad_cave_rva;
+                    if (rd(QNAV_GAME_BASE + QNAV_PAD_GOT_RVA, &cur_got, 8) &&
+                        cur_got != expected_got && is_pad_got_resolved(cur_got)) {
+                        (void)wr(QNAV_GAME_BASE + QNAV_CTRL_RVA + offsetof(struct qnav_ctrl, orig_pad),
+                                 &cur_got, 8);
+                        if (wr_prot(QNAV_GAME_BASE + QNAV_PAD_GOT_RVA, &expected_got, 8)) {
+                            L("hook: re-chained scePadReadState GOT (orig=0x%llx)",
+                              (unsigned long long)cur_got);
+                        }
+                    }
                 }
                 if (load_or_create_cfg(&cfg, &cfg_mtime, 0)) {
                     if (hm.ready) hud_set_enabled(cfg.hud_enabled);

@@ -29,7 +29,7 @@ GTA VI's hold-`D-Pad Down` Quick Navigation was supposed to save you from consta
 
 **HQ Quick Nav** turns it into a feature you'll actually use every session. The **Quick** tab is a clean, everyday quality-of-life upgrade with just the essentials right in front of you, while the rest of the wheel changes how you explore the map — letting you spot activities, shops, vehicle spots, and robberies organically right in the world instead of living inside the pause menu.
 
-Built to run cleanly alongside **other GTA VI PS5 mods and payloads** — including **`VI-Patch`**, **`ps5-mvfg`**, **`ViceTuner`**, **`LPZ-Framegen`**, **`HQ Cash Control`**, **`HQ Radio`**, mod menus, and future payloads. It allocates its own memory block dynamically (leaving **0 permanent bytes** in `eboot.bin`'s `.text` or `.bss`), chains hooks automatically (`scePadReadState`, `ForEachBlip`, `HAL::Flush`), and works with zero payload ordering.
+Built to run cleanly alongside **other GTA VI PS5 mods and payloads** — including **`ps5-fg-ng`**, **`ps5-mvfg`**, **`VI-Patch`**, **`ViceTuner`**, **`LPZ-Framegen`**, **`HQ Cash Control`**, **`HQ Radio`**, mod menus, and future payloads. It allocates its own memory block dynamically (leaving **0 permanent bytes** in `eboot.bin`'s `.text` or `.bss`), chains hooks automatically (`scePadReadState`, `ForEachBlip`, `HAL::Flush`), and works with zero payload ordering.
 
 ### The 5 tabs at a glance
 

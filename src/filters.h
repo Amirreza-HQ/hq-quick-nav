@@ -68,6 +68,10 @@
 #define QNAV_TAG_SMASH_GRAB       0xDE6E2C29u
 #define QNAV_TAG_SAFEHOUSE        0xFA79D23Fu
 #define QNAV_TAG_PERSONAL_VEH     0xD5287ECCu
+#define QNAV_TAG_TEMP_VEH         0x41B6ED57u /* grey NPC last-driven vehicle tag */
+#define QNAV_COL_VEH_GREEN        0xFFDBF726u
+#define QNAV_COL_VEH_GREY         0xFFABABABu
+#define QNAV_NO_BLIP_IDX          0xFFFFFFFFu
 #define QNAV_TAG_USER_MARKER      0x25ED0947u
 #define QNAV_TAG_GOODS_FENCE      0xEB340AEAu
 #define QNAV_TAG_VEH_DROPOFF      0x464D6249u
@@ -104,6 +108,12 @@ enum qnav_quick_tier {
     QNAV_QT_COUNT   = 2
 };
 
+enum qnav_auto_tier {
+    QNAV_AT_CARS_ON  = 0,
+    QNAV_AT_CARS_OFF = 1,
+    QNAV_AT_COUNT    = 2
+};
+
 struct qnav_preset_def {
     const char *name;
     uint8_t     tier_count;
@@ -112,7 +122,7 @@ struct qnav_preset_def {
 
 static const struct qnav_preset_def QNAV_PRESETS[QNAV_PRESET_COUNT] = {
     { "Quick + Vanilla", QNAV_QT_COUNT,   1 },
-    { "Auto & Transit",  0,               1 },
+    { "Auto & Transit",  QNAV_AT_COUNT,   1 },
     { "Utilities",       QNAV_TIER_COUNT, 0 },
     { "Exploration",     QNAV_TIER_COUNT, 1 },
     { "Robberies",       QNAV_TIER_COUNT, 1 },
@@ -126,6 +136,7 @@ struct qnav_blip_info {
     uint32_t idx;
     uint32_t cat;
     uint32_t style;
+    uint32_t color;
     uint32_t tags[QNAV_MAX_BLIP_TAGS];
     uint8_t  tag_cnt;
     uint8_t  valid;
@@ -134,10 +145,11 @@ struct qnav_blip_info {
 };
 
 struct qnav_eval_ctx {
-    uint8_t veh_class;
-    uint8_t veh_is_ev;
-    uint8_t veh_dropoff_active;
-    uint8_t has_live_specialty_tag;
+    uint8_t  veh_class;
+    uint8_t  veh_is_ev;
+    uint8_t  veh_dropoff_active;
+    uint8_t  has_live_specialty_tag;
+    uint32_t last_veh_blip_idx; /* QNAV_NO_BLIP_IDX when unresolved */
 };
 
 static inline int qnav_blip_has_tag(const struct qnav_blip_info *b, uint32_t tag) {
@@ -171,6 +183,12 @@ static inline int qnav_is_goods_fence_blip(const struct qnav_blip_info *b) {
            qnav_blip_has_tag(b, QNAV_TAG_FENCE_ALL) ||
            b->style == QNAV_STYLE_FENCE_TYRONE ||
            b->style == QNAV_STYLE_FENCE_DUNK;
+}
+
+static inline int qnav_is_any_veh_blip(const struct qnav_blip_info *b) {
+    return b && (b->cat == QNAV_CAT_PERSONAL_VEH ||
+                 qnav_blip_has_tag(b, QNAV_TAG_PERSONAL_VEH) ||
+                 qnav_blip_has_tag(b, QNAV_TAG_TEMP_VEH));
 }
 
 static inline int qnav_is_rob_purple_blip(const struct qnav_blip_info *b) {
@@ -263,10 +281,16 @@ static inline int qnav_blip_matches_group(const struct qnav_blip_info *b, uint32
             return qnav_is_veh_dropoff_blip(b);
         case QNAV_GRP_MAP_MARKERS:
             return c == QNAV_CAT_USER_MARKER || qnav_blip_has_tag(b, QNAV_TAG_USER_MARKER);
+        case QNAV_GRP_LAST_VEH:
+            return ctx && ctx->last_veh_blip_idx != QNAV_NO_BLIP_IDX &&
+                   b->idx == ctx->last_veh_blip_idx;
+        case QNAV_GRP_PERSONAL_CARS:
+            /* Active out-of-garage registered personal vehicles (green; never grey NPC cars). */
+            return (c == QNAV_CAT_PERSONAL_VEH || qnav_blip_has_tag(b, QNAV_TAG_PERSONAL_VEH)) &&
+                   qnav_blip_has_tag(b, QNAV_TAG_PERSONAL_VEH) &&
+                   !qnav_blip_has_tag(b, QNAV_TAG_TEMP_VEH);
         case QNAV_GRP_MAIN_ICONS:
             if (c == QNAV_CAT_SAFEHOUSE || qnav_blip_has_tag(b, QNAV_TAG_SAFEHOUSE))
-                return 1;
-            if (c == QNAV_CAT_PERSONAL_VEH || qnav_blip_has_tag(b, QNAV_TAG_PERSONAL_VEH))
                 return 1;
             if (c == QNAV_CAT_STORY_HUB)
                 return !qnav_is_goods_fence_blip(b) && !qnav_is_veh_dropoff_blip(b);
@@ -401,7 +425,7 @@ static inline int qnav_build_bitset(const struct qnav_blip_info *items, size_t n
         return 0;
     }
 
-    struct qnav_eval_ctx ctx_eff = ctx ? *ctx : (struct qnav_eval_ctx){ 0, 0, 0, 0 };
+    struct qnav_eval_ctx ctx_eff = ctx ? *ctx : (struct qnav_eval_ctx){ 0, 0, 0, 0, QNAV_NO_BLIP_IDX };
     ctx_eff.has_live_specialty_tag = 0;
 
     int selected = 0;
@@ -474,6 +498,16 @@ static inline int qnav_build_bitset(const struct qnav_blip_info *items, size_t n
                                      &ctx_eff, max_d2, 1, nidx, nd2, QNAV_AUTO_NEARBY_CAP);
         for (int i = 0; i < nn; i++)
             selected += qnav_bs_set_unique(out_bitset, nidx[i]);
+        /* Optional main two out-of-garage personal cars (toggled via Cross on Auto tab). */
+        if (tier_idx == QNAV_AT_CARS_ON) {
+            for (size_t i = 0; i < n_items; i++) {
+                const struct qnav_blip_info *b = &items[i];
+                if (!b->valid || b->idx >= QNAV_MAX_BLIPS) continue;
+                if (qnav_blip_matches_list(b, &cfg->auto_exc, &ctx_eff)) continue;
+                if (qnav_blip_matches_list(b, &cfg->auto_cars_inc, &ctx_eff))
+                    selected += qnav_bs_set_unique(out_bitset, b->idx);
+            }
+        }
         return selected;
     }
 
@@ -590,10 +624,10 @@ static inline int qnav_format_prompt(char *out, size_t cap, int preset, int coun
             ev_tag, count, edge_arrows ? "ON" : "OFF");
     }
 
-    if (QNAV_PRESETS[preset].tier_count == 0) {
+    if (preset == QNAV_PRESET_AUTO_TRANSIT) {
         return snprintf(out, cap,
-            "Cycle  |  " QNAV_TOK_L2_R2 " %s (%d)  |  " QNAV_TOK_TOUCHPAD " 360: %s",
-            QNAV_PRESETS[preset].name, count, edge_arrows ? "ON" : "OFF");
+            "Cycle  |  " QNAV_TOK_L2_R2 " %s (%d)  |  " QNAV_TOK_CROSS " Cars: %s  |  " QNAV_TOK_TOUCHPAD " 360: %s",
+            QNAV_PRESETS[preset].name, count, (tier_idx == QNAV_AT_CARS_ON) ? "ON" : "OFF", edge_arrows ? "ON" : "OFF");
     }
 
     int n_want = qnav_tier_count(cfg, tier_idx);

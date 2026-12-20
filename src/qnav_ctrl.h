@@ -75,6 +75,7 @@
 #define QNAV_VEH_TYPE_VAL       0x00040000u
 #define QNAV_VEH_COMP_MODEL     0x17u
 #define QNAV_VEH_MODEL_HASH_OFF 0x18ULL
+#define QNAV_VEH_POS_PTR_OFF    0xF0ULL /* CVehicle+0xF0 -> ptr to world float[3] */
 
 #define QNAV_FOREACH_CALL_ADDR  0x090DB83DULL
 #define QNAV_FOREACH_CALL_RVA   (QNAV_FOREACH_CALL_ADDR - QNAV_GAME_BASE)
@@ -283,7 +284,7 @@ _Static_assert(sizeof(struct qnav_hud_blk) <= QNAV_HUD_MAX_BYTES, "hud block fit
 /* Config rule tokens (used inside /data/hq_quick_nav/config.txt). */
 #define QNAV_MAX_RULES          24
 #define QNAV_MAX_MODEL_OVR      32
-#define QNAV_CONFIG_VER         6
+#define QNAV_CONFIG_VER         7
 
 enum qnav_ui_pos {
     QNAV_UI_POS_BOTTOM_LEFT  = 0,
@@ -336,6 +337,8 @@ enum qnav_group_id {
     QNAV_GRP_VEH_DROPOFF,
     QNAV_GRP_MAIN_ICONS,
     QNAV_GRP_MAP_MARKERS,
+    QNAV_GRP_LAST_VEH,
+    QNAV_GRP_PERSONAL_CARS,
     QNAV_GRP_COUNT
 };
 
@@ -367,6 +370,7 @@ struct qnav_cfg {
 
     struct qnav_rule_list auto_closest_inc;
     struct qnav_rule_list auto_nearby_inc;
+    struct qnav_rule_list auto_cars_inc;
     struct qnav_rule_list auto_exc;
 
     struct qnav_rule_list util_inc;
@@ -423,6 +427,8 @@ static inline const char *qnav_group_name(uint32_t gid) {
         case QNAV_GRP_VEH_DROPOFF:    return "veh_dropoff";
         case QNAV_GRP_MAIN_ICONS:     return "main_icons";
         case QNAV_GRP_MAP_MARKERS:    return "map_markers";
+        case QNAV_GRP_LAST_VEH:       return "last_veh";
+        case QNAV_GRP_PERSONAL_CARS:  return "personal_cars";
         default:                      return "";
     }
 }
@@ -564,6 +570,7 @@ static inline void qnav_cfg_defaults(struct qnav_cfg *c) {
     c->toast                  = 0;
 
     qnav_rule_list_add_group(&c->quick_main_inc, QNAV_GRP_MAIN_ICONS);
+    qnav_rule_list_add_group(&c->quick_main_inc, QNAV_GRP_LAST_VEH);
     qnav_rule_list_add_group(&c->quick_inc, QNAV_GRP_GAS);
     qnav_rule_list_add_group(&c->quick_inc, QNAV_GRP_EV);
     qnav_rule_list_add_group(&c->quick_inc, QNAV_GRP_ATM);
@@ -575,6 +582,7 @@ static inline void qnav_cfg_defaults(struct qnav_cfg *c) {
     qnav_rule_list_add_group(&c->auto_nearby_inc, QNAV_GRP_CAR_WASH);
     qnav_rule_list_add_group(&c->auto_nearby_inc, QNAV_GRP_TRANSIT);
     qnav_rule_list_add_group(&c->auto_nearby_inc, QNAV_GRP_RENTAL);
+    qnav_rule_list_add_group(&c->auto_cars_inc, QNAV_GRP_PERSONAL_CARS);
 
     qnav_rule_list_add_group(&c->util_inc, QNAV_GRP_FOOD);
     qnav_rule_list_add_group(&c->util_inc, QNAV_GRP_STYLE);
@@ -675,6 +683,8 @@ static inline void qnav_cfg_parse(struct qnav_cfg *c, const char *text) {
                     qnav_rule_list_parse(&c->auto_closest_inc, val);
                 } else if (strcmp(k, "auto_nearby_inc") == 0) {
                     qnav_rule_list_parse(&c->auto_nearby_inc, val);
+                } else if (strcmp(k, "auto_cars_inc") == 0) {
+                    qnav_rule_list_parse(&c->auto_cars_inc, val);
                 } else if (strcmp(k, "auto_exc") == 0) {
                     qnav_rule_list_parse(&c->auto_exc, val);
                 } else if (strcmp(k, "util_inc") == 0) {
@@ -712,7 +722,7 @@ static inline void qnav_cfg_parse(struct qnav_cfg *c, const char *text) {
 
 static inline int qnav_cfg_format(char *out, size_t cap, const struct qnav_cfg *c) {
     if (!out || !cap || !c) return 0;
-    char q_main[256], q_inc[256], q_exc[256], a_cl[256], a_nb[256], a_exc[256];
+    char q_main[256], q_inc[256], q_exc[256], a_cl[256], a_nb[256], a_cars[256], a_exc[256];
     char u_inc[256], u_exc[256], e_inc[256], e_exc[256];
     char r_a[256], r_b[256], r_c[256], r_d[256], r_al[256], r_vd[256], r_exc[256];
     char ev_m[256], gas_m[256];
@@ -721,8 +731,9 @@ static inline int qnav_cfg_format(char *out, size_t cap, const struct qnav_cfg *
     qnav_rule_list_format(&c->quick_inc,        q_inc,  sizeof q_inc);
     qnav_rule_list_format(&c->quick_exc,        q_exc, sizeof q_exc);
     qnav_rule_list_format(&c->auto_closest_inc, a_cl,  sizeof a_cl);
-    qnav_rule_list_format(&c->auto_nearby_inc,  a_nb,  sizeof a_nb);
-    qnav_rule_list_format(&c->auto_exc,         a_exc, sizeof a_exc);
+    qnav_rule_list_format(&c->auto_nearby_inc,  a_nb,   sizeof a_nb);
+    qnav_rule_list_format(&c->auto_cars_inc,    a_cars, sizeof a_cars);
+    qnav_rule_list_format(&c->auto_exc,         a_exc,  sizeof a_exc);
     qnav_rule_list_format(&c->util_inc,         u_inc, sizeof u_inc);
     qnav_rule_list_format(&c->util_exc,         u_exc, sizeof u_exc);
     qnav_rule_list_format(&c->expl_inc,         e_inc, sizeof e_inc);
@@ -738,8 +749,8 @@ static inline int qnav_cfg_format(char *out, size_t cap, const struct qnav_cfg *
     qnav_u32_list_format(c->gas_models, c->gas_model_cnt, gas_m, sizeof gas_m);
 
     return snprintf(out, cap,
-        "# HQ Quick Nav v0.9.0 configuration (auto-reloads on save)\n"
-        "# Rule tokens: main_icons,map_markers,gas,ev,atm,gym,pay_n_spray,mod_shop,\n"
+        "# HQ Quick Nav v0.10.0 configuration (auto-reloads on save)\n"
+        "# Rule tokens: main_icons,map_markers,last_veh,personal_cars,gas,ev,atm,gym,pay_n_spray,mod_shop,\n"
         "#   specialty_mod,car_wash,transit,rental,food,style,guns,exploration,\n"
         "#   activities,pawn,jewelry,smash_grab,illegal_ops,rob_purple,rob_purple_veh,\n"
         "#   stickups,goods_fence,veh_dropoff  OR raw hex: cat:0x..., style:0x..., tag:0x...\n"
@@ -759,9 +770,10 @@ static inline int qnav_cfg_format(char *out, size_t cap, const struct qnav_cfg *
         "quick_inc=%s\n"
         "quick_exc=%s\n"
         "\n"
-        "# Tab 1: Auto & Transit (1 closest each + nearby within auto_nearby_radius_m)\n"
+        "# Tab 1: Auto & Transit (1 closest each + nearby within auto_nearby_radius_m; X toggles personal cars)\n"
         "auto_closest_inc=%s\n"
         "auto_nearby_inc=%s\n"
+        "auto_cars_inc=%s\n"
         "auto_exc=%s\n"
         "\n"
         "# Tab 2: Utilities (Top N closest)\n"
@@ -795,7 +807,7 @@ static inline int qnav_cfg_format(char *out, size_t cap, const struct qnav_cfg *
         qnav_ui_pos_name(c->ui_pos),
         (int)c->toast,
         q_main, q_inc, q_exc,
-        a_cl, a_nb, a_exc,
+        a_cl, a_nb, a_cars, a_exc,
         u_inc, u_exc,
         e_inc, e_exc,
         r_a, r_b, r_c, r_d, r_al, r_vd, r_exc,

@@ -21,10 +21,10 @@ static struct qnav_blip_info mk(uint32_t idx, uint32_t cat, uint32_t style, floa
 }
 
 int main(void) {
-    /* 1) Config v6 defaults, custom parse, format round-trip */
+    /* 1) Config v7 defaults, custom parse, format round-trip */
     struct qnav_cfg cfg;
     qnav_cfg_defaults(&cfg);
-    assert(cfg.config_version == 6);
+    assert(cfg.config_version == 7);
     assert(cfg.default_tab == 0);
     assert(cfg.always_reset_tab == 1);
     assert(cfg.tier_counts[0] == 6 && cfg.tier_counts[1] == 10 && cfg.tier_counts[2] == 15);
@@ -33,10 +33,14 @@ int main(void) {
     assert(cfg.hud_enabled == 1);
     assert(cfg.ui_pos == QNAV_UI_POS_BOTTOM_LEFT);
     assert(cfg.toast == 0);
-    assert(cfg.quick_main_inc.cnt == 1 && cfg.quick_main_inc.items[0].val == QNAV_GRP_MAIN_ICONS);
+    assert(cfg.quick_main_inc.cnt == 2 &&
+           cfg.quick_main_inc.items[0].val == QNAV_GRP_MAIN_ICONS &&
+           cfg.quick_main_inc.items[1].val == QNAV_GRP_LAST_VEH);
+    assert(cfg.auto_cars_inc.cnt == 1 &&
+           cfg.auto_cars_inc.items[0].val == QNAV_GRP_PERSONAL_CARS);
 
     qnav_cfg_parse(&cfg,
-        "config_version=6\n"
+        "config_version=7\n"
         "default_tab=1\n"
         "always_reset_tab=0\n"
         "tier_counts=4,8,12\n"
@@ -45,7 +49,8 @@ int main(void) {
         "hud=1\n"
         "ui_pos=top_left\n"
         "toast=0\n"
-        "quick_main_inc=main_icons\n"
+        "quick_main_inc=main_icons,last_veh\n"
+        "auto_cars_inc=personal_cars\n"
         "quick_inc=gas,ev,atm,style:0x12345678\n"
         "util_exc=gas,tag:0xDEADBEEF\n"
         "ev_models=0x1004EDA4, 0xAABBCCDD\n"
@@ -68,11 +73,12 @@ int main(void) {
     char fmt[4096];
     int fn = qnav_cfg_format(fmt, sizeof fmt, &cfg);
     assert(fn > 100 && fn < (int)sizeof fmt);
-    assert(strstr(fmt, "config_version=6") != NULL);
+    assert(strstr(fmt, "config_version=7") != NULL);
     assert(strstr(fmt, "hud=1") != NULL);
     assert(strstr(fmt, "ui_pos=top_left") != NULL);
     assert(strstr(fmt, "always_reset_tab=0") != NULL);
-    assert(strstr(fmt, "quick_main_inc=main_icons") != NULL);
+    assert(strstr(fmt, "quick_main_inc=main_icons,last_veh") != NULL);
+    assert(strstr(fmt, "auto_cars_inc=personal_cars") != NULL);
     assert(strstr(fmt, "tier_counts=4,8,12") != NULL);
 
     /* 2) veh_db.h verified GTA VI lookups + Capri Classic only for muscle fallback */
@@ -110,23 +116,35 @@ int main(void) {
         mk(14, QNAV_CAT_MISC,         QNAV_STYLE_ATM, 120.0f, QNAV_TAG_ATM, 0),
         mk(16, QNAV_CAT_ACTIVITIES,   QNAV_STYLE_GYM, 800.0f, 0, 0),
     };
-    ctx = (struct qnav_eval_ctx){ QNAV_VCLS_MUSCLE, 0, 0, 0 };
+    ctx = (struct qnav_eval_ctx){ QNAV_VCLS_MUSCLE, 0, 0, 0, 4u }; /* last driven = personal car 4 */
     int n = qnav_build_bitset(quick_items, 15, QNAV_PRESET_QUICK_VANILLA, QNAV_QT_QUICK, &cfg, &ctx, bs);
-    assert(n == 7); /* 4 main_icons (no custom map marker) + Gas(10) + ATM(14) + Gym(16) */
+    assert(n == 7); /* 3 main_icons + last_veh(4) + Gas(10) + ATM(14) + Gym(16) */
     assert(bit_is_set(bs, 1) && bit_is_set(bs, 2) && bit_is_set(bs, 3) && bit_is_set(bs, 4));
     assert(!bit_is_set(bs, 5)); /* custom map marker OFF by default */
     assert(bit_is_set(bs, 10) && bit_is_set(bs, 14) && bit_is_set(bs, 16));
     assert(!bit_is_set(bs, 6) && !bit_is_set(bs, 7) && !bit_is_set(bs, 8) && !bit_is_set(bs, 9));
     assert(!bit_is_set(bs, 11) && !bit_is_set(bs, 12) && !bit_is_set(bs, 13));
 
-    /* Opting in via quick_main_inc=main_icons,map_markers includes custom map markers */
+    /* Quick tab with grey NPC car as last_veh shows ONLY the grey NPC car (not inactive personal car!) */
+    struct qnav_blip_info quick_veh[] = {
+        mk( 1, QNAV_CAT_SAFEHOUSE,    0x9386A142u, 300.0f, QNAV_TAG_SAFEHOUSE, 0),
+        mk( 4, QNAV_CAT_PERSONAL_VEH, 0x682549AAu, 45.0f,  QNAV_TAG_PERSONAL_VEH, 0x3081450Du),
+        mk( 5, QNAV_CAT_PERSONAL_VEH, 0x682549AAu, 3300.0f,QNAV_TAG_PERSONAL_VEH, 0x1F3EF202u),
+        mk( 6, QNAV_CAT_PERSONAL_VEH, 0x682549AAu, 11.9f,  QNAV_TAG_TEMP_VEH, 0), /* grey NPC car */
+    };
+    ctx = (struct qnav_eval_ctx){ QNAV_VCLS_MUSCLE, 0, 0, 0, 6u };
+    n = qnav_build_bitset(quick_veh, 4, QNAV_PRESET_QUICK_VANILLA, QNAV_QT_QUICK, &cfg, &ctx, bs);
+    assert(n == 2 && bit_is_set(bs, 1) && bit_is_set(bs, 6) && !bit_is_set(bs, 4) && !bit_is_set(bs, 5));
+
+    /* Opting in via quick_main_inc=main_icons,map_markers,last_veh includes custom map markers */
     struct qnav_cfg cfg_mk;
-    qnav_cfg_parse(&cfg_mk, "config_version=5\nquick_main_inc=main_icons,map_markers\n");
+    qnav_cfg_parse(&cfg_mk, "config_version=7\nquick_main_inc=main_icons,map_markers,last_veh\n");
+    ctx = (struct qnav_eval_ctx){ QNAV_VCLS_MUSCLE, 0, 0, 0, 4u };
     n = qnav_build_bitset(quick_items, 15, QNAV_PRESET_QUICK_VANILLA, QNAV_QT_QUICK, &cfg_mk, &ctx, bs);
     assert(n == 8 && bit_is_set(bs, 5));
 
     /* EV switches Gas -> closest EV Charger (including second style 0x23A38653u!) */
-    ctx = (struct qnav_eval_ctx){ QNAV_VCLS_SEDAN, 1, 0, 0 };
+    ctx = (struct qnav_eval_ctx){ QNAV_VCLS_SEDAN, 1, 0, 0, 4u };
     n = qnav_build_bitset(quick_items, 15, QNAV_PRESET_QUICK_VANILLA, QNAV_QT_QUICK, &cfg, &ctx, bs);
     assert(n == 7 && bit_is_set(bs, 13) && !bit_is_set(bs, 12) && !bit_is_set(bs, 10));
 
@@ -149,7 +167,20 @@ int main(void) {
         mk(24, QNAV_CAT_GAS_FOOD,   QNAV_STYLE_CAR_WASH,    250.0f, 0, 0),
         mk(25, QNAV_CAT_GAS_FOOD,   QNAV_STYLE_CAR_WASH,    350.0f, 0, 0),
     };
-    ctx = (struct qnav_eval_ctx){ QNAV_VCLS_DONK, 0, 0, 0 }; /* Even if fallback says Donk, live 0x392D5F64 wins! */
+    /* Auto & Transit personal_cars toggle (tier 0 = ON, tier 1 = OFF; excludes grey NPC car!) */
+    struct qnav_blip_info auto_cars[] = {
+        mk(20, QNAV_CAT_SHOPS_AUTO,  QNAV_STYLE_PAY_N_SPRAY, 200.0f, QNAV_TAG_PAY_N_SPRAY, 0),
+        mk(557, QNAV_CAT_PERSONAL_VEH, 0x682549AAu,         3300.0f, QNAV_TAG_PERSONAL_VEH, 0x1F3EF202u),
+        mk(561, QNAV_CAT_PERSONAL_VEH, 0x682549AAu,           45.0f, QNAV_TAG_PERSONAL_VEH, 0x3081450Du),
+        mk(670, QNAV_CAT_PERSONAL_VEH, 0x682549AAu,           11.9f, QNAV_TAG_TEMP_VEH, 0), /* grey NPC car */
+    };
+    ctx = (struct qnav_eval_ctx){ QNAV_VCLS_MUSCLE, 0, 0, 0, 670u };
+    n = qnav_build_bitset(auto_cars, 4, QNAV_PRESET_AUTO_TRANSIT, QNAV_AT_CARS_ON, &cfg, &ctx, bs);
+    assert(n == 3 && bit_is_set(bs, 20) && bit_is_set(bs, 557) && bit_is_set(bs, 561) && !bit_is_set(bs, 670));
+    n = qnav_build_bitset(auto_cars, 4, QNAV_PRESET_AUTO_TRANSIT, QNAV_AT_CARS_OFF, &cfg, &ctx, bs);
+    assert(n == 1 && bit_is_set(bs, 20) && !bit_is_set(bs, 557) && !bit_is_set(bs, 561) && !bit_is_set(bs, 670));
+
+    ctx = (struct qnav_eval_ctx){ QNAV_VCLS_DONK, 0, 0, 0, QNAV_NO_BLIP_IDX }; /* Even if fallback says Donk, live 0x392D5F64 wins! */
     n = qnav_build_bitset(auto_live, 6, QNAV_PRESET_AUTO_TRANSIT, 0, &cfg, &ctx, bs);
     assert(n == 4);
     assert(bit_is_set(bs, 20) && bit_is_set(bs, 21) && bit_is_set(bs, 22) && bit_is_set(bs, 24));
@@ -162,7 +193,7 @@ int main(void) {
         mk(22, QNAV_CAT_SHOPS_AUTO, 0x7AC08618u,           5878.0f, QNAV_TAG_MOD_SHOP, 0),
         mk(23, QNAV_CAT_SHOPS_AUTO, 0xEC0FFCD0u,           1238.0f, QNAV_TAG_MOD_SHOP, 0),
     };
-    ctx = (struct qnav_eval_ctx){ QNAV_VCLS_MUSCLE, 0, 0, 0 };
+    ctx = (struct qnav_eval_ctx){ QNAV_VCLS_MUSCLE, 0, 0, 0, QNAV_NO_BLIP_IDX };
     n = qnav_build_bitset(auto_fb, 4, QNAV_PRESET_AUTO_TRANSIT, 0, &cfg, &ctx, bs);
     assert(n == 3 && bit_is_set(bs, 20) && bit_is_set(bs, 21) && bit_is_set(bs, 22) && !bit_is_set(bs, 23));
 
@@ -176,18 +207,18 @@ int main(void) {
         mk(312, QNAV_CAT_FENCES,        0x99999999u,               250.0f, QNAV_TAG_FENCE_GOODS_3, 0), /* future unknown fence! */
         mk(313, QNAV_CAT_FENCES,        0x88888888u,               400.0f, QNAV_TAG_VEH_DROPOFF, 0),   /* future drop-off! */
     };
-    ctx = (struct qnav_eval_ctx){ QNAV_VCLS_MUSCLE, 0, 0, 0 };
+    ctx = (struct qnav_eval_ctx){ QNAV_VCLS_MUSCLE, 0, 0, 0, QNAV_NO_BLIP_IDX };
     n = qnav_build_bitset(rob_items, 7, QNAV_PRESET_ROBBERIES, 0, &cfg, &ctx, bs);
     assert(n == 5); /* 3 ABC + 1 D fallback + closest goods fence (312, NOT 311) */
     assert(bit_is_set(bs, 312) && !bit_is_set(bs, 311) && !bit_is_set(bs, 313));
 
-    ctx = (struct qnav_eval_ctx){ QNAV_VCLS_MUSCLE, 0, 1, 0 };
+    ctx = (struct qnav_eval_ctx){ QNAV_VCLS_MUSCLE, 0, 1, 0, QNAV_NO_BLIP_IDX };
     n = qnav_build_bitset(rob_items, 7, QNAV_PRESET_ROBBERIES, 0, &cfg, &ctx, bs);
     assert(n == 6 && bit_is_set(bs, 312) && bit_is_set(bs, 313));
 
     /* 6) Prompt formatting (Cross = tier cycle, Touchpad = ~INPUT_MAP~ for 360) */
     char pbuf[QNAV_PROMPT_CAP];
-    ctx = (struct qnav_eval_ctx){ QNAV_VCLS_SEDAN, 1, 0, 0 };
+    ctx = (struct qnav_eval_ctx){ QNAV_VCLS_SEDAN, 1, 0, 0, QNAV_NO_BLIP_IDX };
     qnav_format_prompt(pbuf, sizeof pbuf, QNAV_PRESET_QUICK_VANILLA, 8, QNAV_QT_QUICK, 1, &cfg, &ctx);
     assert(strstr(pbuf, "Quick + Vanilla [EV] (8)") != NULL);
     assert(strstr(pbuf, QNAV_TOK_CROSS " Quick") != NULL);
@@ -197,10 +228,12 @@ int main(void) {
     assert(strstr(pbuf, QNAV_TOK_CROSS " Vanilla") != NULL);
     assert(strstr(pbuf, "360:") == NULL);
 
-    qnav_format_prompt(pbuf, sizeof pbuf, QNAV_PRESET_AUTO_TRANSIT, 4, 0, 1, &cfg, &ctx);
+    qnav_format_prompt(pbuf, sizeof pbuf, QNAV_PRESET_AUTO_TRANSIT, 4, QNAV_AT_CARS_ON, 1, &cfg, &ctx);
     assert(strstr(pbuf, "Auto & Transit (4)") != NULL);
-    assert(strstr(pbuf, QNAV_TOK_CROSS) == NULL);
+    assert(strstr(pbuf, QNAV_TOK_CROSS " Cars: ON") != NULL);
     assert(strstr(pbuf, QNAV_TOK_TOUCHPAD " 360: ON") != NULL);
+    qnav_format_prompt(pbuf, sizeof pbuf, QNAV_PRESET_AUTO_TRANSIT, 2, QNAV_AT_CARS_OFF, 1, &cfg, &ctx);
+    assert(strstr(pbuf, QNAV_TOK_CROSS " Cars: OFF") != NULL);
 
     qnav_format_prompt(pbuf, sizeof pbuf, QNAV_PRESET_ROBBERIES, 6, 0, 1, &cfg, &ctx);
     assert(strstr(pbuf, "Robberies (6)") != NULL);

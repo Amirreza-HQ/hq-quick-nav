@@ -345,6 +345,7 @@ void qnav_hud_draw_hub(uint32_t *buf, uint32_t w, uint32_t h, const struct qnav_
     /* 5) Modern frosted glass status capsule(s) */
     const char *b1 = pure_van ? NULL : (st->edge_arrows ? "360° ON" : "360° OFF");
     const char *b2 = (preset == 0 && st->veh_is_ev && !pure_van) ? "EV"
+                   : (preset == 1 && st->tier_idx == 0) ? "CARS"
                    : (preset == 4 && st->dropoff_active) ? "DROP-OFF"
                    : NULL;
 

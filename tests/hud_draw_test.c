@@ -77,6 +77,13 @@ int main(void) {
         assert(opaque > 150000);
         assert(count_bright_text(hub, QNAV_HUD_HUB_W, QNAV_HUD_HUB_H) >= 4000);
         assert((hub[0] >> 24) == 0);
+        /* Also verify AUTO tab tier 1 (CARS OFF) renders cleanly */
+        if (tab == 1) {
+            st.tier_idx = 1;
+            qnav_hud_draw_hub(hub, QNAV_HUD_HUB_W, QNAV_HUD_HUB_H, &st);
+            check_premul(hub, QNAV_HUD_HUB_W, QNAV_HUD_HUB_H, &opaque);
+            assert(count_bright_text(hub, QNAV_HUD_HUB_W, QNAV_HUD_HUB_H) >= 3500);
+        }
         /* Verify genuine smoked-glass translucency in empty hub interior (y=110, x=256) */
         uint32_t glass_a = (hub[110u * 512u + 256u] >> 24) & 0xFFu;
         assert(glass_a > 120u && glass_a < 215u);

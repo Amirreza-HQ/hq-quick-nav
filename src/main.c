@@ -454,16 +454,16 @@ static int load_or_create_cfg(struct qnav_cfg *cfg, time_t *seen_mtime, int forc
         fclose(f);
     }
 
-    if (strstr(buf, "config_version=6") == NULL) {
-        const char *bak = "/data/hq_quick_nav/config.v5.bak";
+    qnav_cfg_parse(cfg, buf);
+    if (cfg->config_version < QNAV_CONFIG_VER) {
+        char bak[96];
+        snprintf(bak, sizeof bak, "/data/hq_quick_nav/config.v%d.bak", (int)cfg->config_version);
         (void)unlink(bak);
         (void)rename(QNAV_CONF, bak);
         write_default_cfg(cfg, seen_mtime);
         L("cfg: migrated old config to %s and wrote v%d defaults", bak, QNAV_CONFIG_VER);
         return 1;
     }
-
-    qnav_cfg_parse(cfg, buf);
     L("cfg: ver=%d def_tab=%d reset_tab=%d tiers=%d,%d,%d auto_r=%dm dropoff=%dmin prompts=%d hud=%d ui_pos=%s toast=%d ev_ovr=%d gas_ovr=%d",
       (int)cfg->config_version, (int)cfg->default_tab, (int)cfg->always_reset_tab,
       (int)cfg->tier_counts[0], (int)cfg->tier_counts[1], (int)cfg->tier_counts[2],

@@ -82,7 +82,7 @@ static inline int qnav_cave_matches_multi(const unsigned char *cur, const unsign
                                           size_t rel_count, const uint32_t *rel_offs,
                                           const int64_t *rel_addends,
                                           uint64_t cave_addr, uint64_t ctrl_addr) {
-    unsigned char expected[1024];
+    unsigned char expected[2048];
     if (!cur || len > sizeof expected) return 0;
     if (!qnav_patch_cave_multi(expected, tmpl, len, rel_count, rel_offs, rel_addends, cave_addr, ctrl_addr))
         return 0;

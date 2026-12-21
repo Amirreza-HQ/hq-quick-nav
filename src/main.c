@@ -1184,7 +1184,7 @@ static int install_render_hook(uint64_t *cave_rva_out, uint64_t *chained_flush_o
         if (have_hud && existing_hud.render_cave_rva == ren_rva &&
             cur_target == QNAV_GAME_BASE + ren_rva) {
             uint64_t prev_fn = existing_hud.fn_hal_flush ? existing_hud.fn_hal_flush : QNAV_FN_HAL_FLUSH;
-            unsigned char cur_code[1024];
+            unsigned char cur_code[2048];
             if (existing_hud.version == QNAV_HUD_ABI_VER &&
                 RENDER_HOOK_LEN <= sizeof cur_code &&
                 rd(QNAV_GAME_BASE + ren_rva, cur_code, RENDER_HOOK_LEN) &&
@@ -1216,7 +1216,7 @@ static int install_render_hook(uint64_t *cave_rva_out, uint64_t *chained_flush_o
         L("hud: render_hook too large for own slot (%u > 2048)", (unsigned)RENDER_HOOK_LEN);
         return 0;
     }
-    unsigned char patched[1024], verify[1024];
+    unsigned char patched[2048], verify[2048];
     uint64_t cave_addr = QNAV_GAME_BASE + ren_rva;
     if (!qnav_patch_cave_multi(patched, RENDER_HOOK_CAVE, RENDER_HOOK_LEN,
                                RENDER_HOOK_REL_COUNT, RENDER_HOOK_REL_OFFS, RENDER_HOOK_REL_ADDENDS,
@@ -1915,7 +1915,7 @@ static int install_hooks(void) {
             return 0;
         }
         qn_cave_rva = qn_rva;
-        unsigned char patched[1024], verify[1024];
+        unsigned char patched[2048], verify[2048];
         uint64_t cave_addr = QNAV_GAME_BASE + qn_cave_rva;
         if (!qnav_patch_cave_multi(patched, QNAV_HOOK_CAVE, QNAV_HOOK_LEN,
                                    QNAV_HOOK_REL_COUNT, QNAV_HOOK_REL_OFFS, QNAV_HOOK_REL_ADDENDS,

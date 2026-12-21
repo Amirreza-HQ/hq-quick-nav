@@ -136,7 +136,8 @@ static const uint64_t QNAV_GXT_MARKERS_OBJS[QNAV_GXT_MARKERS_COUNT] = {
 #define QNAV_BTN_CROSS          0x00004000u
 #define QNAV_BTN_TOUCHPAD       0x00100000u /* SCE_PAD_BUTTON_TOUCH_PAD */
 #define QNAV_BTN_MASK_IDLE      (QNAV_BTN_L2 | QNAV_BTN_R2 | QNAV_BTN_CROSS | QNAV_BTN_TOUCHPAD)
-#define QNAV_TRIGGER_THRESH     40u
+#define QNAV_TRIGGER_THRESH     96u   /* Press threshold (~38% pull — ignores accidental brushes) */
+#define QNAV_TRIGGER_RELEASE    64u   /* Release threshold (~25% pull — fast double-tap re-arm) */
 
 struct qnav_filter_set {
     uint32_t cap;

@@ -2492,8 +2492,12 @@ int main(void) {
             }
 
             int down_down  = ((ctrl.raw_buttons & QNAV_BTN_DOWN) != 0);
-            int l2_down    = ((ctrl.raw_buttons & QNAV_BTN_L2) != 0) || (ctrl.raw_l2 >= QNAV_TRIGGER_THRESH);
-            int r2_down    = ((ctrl.raw_buttons & QNAV_BTN_R2) != 0) || (ctrl.raw_r2 >= QNAV_TRIGGER_THRESH);
+            int l2_down    = prev_l2 ? (ctrl.raw_l2 > QNAV_TRIGGER_RELEASE)
+                                     : ((ctrl.raw_l2 >= QNAV_TRIGGER_THRESH) ||
+                                        (ctrl.raw_l2 == 0 && (ctrl.raw_buttons & QNAV_BTN_L2) != 0));
+            int r2_down    = prev_r2 ? (ctrl.raw_r2 > QNAV_TRIGGER_RELEASE)
+                                     : ((ctrl.raw_r2 >= QNAV_TRIGGER_THRESH) ||
+                                        (ctrl.raw_r2 == 0 && (ctrl.raw_buttons & QNAV_BTN_R2) != 0));
             int cross_down = ((ctrl.raw_buttons & QNAV_BTN_CROSS) != 0);
             int tp_down    = ((ctrl.raw_buttons & QNAV_BTN_TOUCHPAD) != 0);
             uint64_t t_loop = now_ms();
@@ -2620,7 +2624,7 @@ int main(void) {
                           g_last_model_hash, &ectx,
                           ctrl.pad_calls, ctrl.foreach_calls, ctrl.shown_calls, ctrl.hidden_calls,
                           hm.ready, hdp, hm.grc_fmt, "ok");
-            usleep(is_open ? 12000 : 25000);
+            usleep(is_open ? 4000 : 20000);
         }
     }
 

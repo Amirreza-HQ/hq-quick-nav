@@ -136,12 +136,13 @@ qnav_render_hook:
 .Lsame_frame:
     incl  0xB4(%r12)                /* passes_this_frame++ */
 
-    /* Exact 1x draw per render frame: vp_rejects (+0xD8) advances 1.000x/frame on
-     * the render thread itself. Prevents 11x alpha stacking & edge crusting! */
+    /* Exact 1x draw per render frame: combine vp_rejects (+0xD8) and game_frame_id (+0xA8)
+     * so we prevent alpha stacking while never freezing the wheel if vp_rejects stalls. */
     movl  0xD8(%r12), %eax          /* cur vp_rejects */
-    cmpl  %eax, 0xAC(%r12)          /* already drew for this vp_rejects epoch? */
+    xorl  0xA8(%r12), %eax          /* mix game_frame_id */
+    cmpl  %eax, 0xAC(%r12)          /* already drew for this epoch? */
     je    .Ldone
-    movl  %eax, 0xAC(%r12)          /* drawn_frame_id = vp_rejects */
+    movl  %eax, 0xAC(%r12)          /* drawn_frame_id = vp_rejects ^ game_frame_id */
     lock incl 0xDC(%r12)            /* draw_frames++ */
     jmp   .Ldraw_start
 

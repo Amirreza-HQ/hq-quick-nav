@@ -1442,6 +1442,8 @@ static void hud_init(struct qnav_hud_mgr *hm, const struct qnav_cfg *cfg, int qu
     const uint32_t tw[QNAV_HUD_TEX_COUNT] = { QNAV_HUD_WHEEL_W, QNAV_HUD_ATLAS_W, QNAV_HUD_HUB_W };
     const uint32_t th[QNAV_HUD_TEX_COUNT] = { QNAV_HUD_WHEEL_H, QNAV_HUD_ATLAS_H, QNAV_HUD_HUB_H };
     for (int i = 0; i < (int)QNAV_HUD_TEX_COUNT; i++) {
+        if (hm->tex[i].tex_ui != 0 && hm->tex[i].px_mem != 0)
+            continue; /* Reuse already-created GPU textures on retry (avoids 10 MiB VRAM leak) */
         uint32_t *init_px = NULL;
         if (i == 0 || i == 1) {
             init_px = (uint32_t *)calloc((size_t)tw[i] * (size_t)th[i], 4u);
@@ -2577,8 +2579,9 @@ int main(void) {
             }
             prev_open = is_open;
 
-            /* Pre-arm native GXT2 "Markers" prompts on D-Pad Down press; restore on release. */
-            gxt_update(&gm, (is_open || down_down), preset, tier_idx, edge_arrows, &cfg, t_loop);
+            /* Only patch native GXT2 "Markers" prompts while Quick Nav is actually open
+             * (prevents rapid text-pointer flipping / contention on brief D-Pad Down taps). */
+            gxt_update(&gm, is_open, preset, tier_idx, edge_arrows, &cfg, t_loop);
 
             struct qnav_hud_blk hdiag;
             const struct qnav_hud_blk *hdp = NULL;

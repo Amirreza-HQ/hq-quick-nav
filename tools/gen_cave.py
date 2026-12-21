@@ -71,7 +71,7 @@ def parse_elf64_cave(raw: bytes, expect_sym: str = "g_qnav_ctrl_sym"):
         raise ValueError("Missing .text section")
     text_sec = by_name[".text"]
     text = raw[text_sec["sh_offset"]:text_sec["sh_offset"] + text_sec["sh_size"]]
-    if not text or len(text) > 1024:
+    if not text or len(text) > 1536:
         raise ValueError(f"Unexpected .text size: {len(text)}")
 
     if ".rela.text" not in by_name:

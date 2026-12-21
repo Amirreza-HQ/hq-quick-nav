@@ -638,13 +638,30 @@ static uint64_t find_free_tmp_bss(size_t need) {
     return find_zero_bss_range(QNAV_TMP_BSS_WIDE_LO, QNAV_TMP_BSS_WIDE_HI, 0, need);
 }
 
+/* Returns 1 when `got` is a temporary .text padding cave (e.g. a sibling mod's one-shot
+ * own_loader trampoline in 0x9369300..0x936C000) rather than a permanent hook target. */
+static int is_tmp_pad_cave(uint64_t got) {
+    return (got >= QNAV_GAME_BASE + QNAV_CA_LO && got < QNAV_GAME_BASE + QNAV_CA_HI);
+}
+
 /* Executes fn(map_addr, map_sz, prot, map_flags, -1, 0) once on GTA VI's pad thread
  * via a tiny temporary trampoline chained onto scePadReadState GOT. */
 static int own_call_on_pad_thread(uint64_t target_rva, uint64_t fn, uint32_t prot, uint64_t *res_out) {
     const uint64_t got_addr = QNAV_GAME_BASE + QNAV_PAD_GOT_RVA;
     uint64_t orig_pad = 0;
-    if (!rd(got_addr, &orig_pad, 8) || !is_pad_got_resolved(orig_pad)) {
-        L("own: scePadReadState GOT not resolved (0x%llx)", (unsigned long long)orig_pad);
+    uint64_t wait_t0 = now_ms();
+    for (;;) {
+        if (!rd(got_addr, &orig_pad, 8) || !is_pad_got_resolved(orig_pad)) {
+            L("own: scePadReadState GOT not resolved (0x%llx)", (unsigned long long)orig_pad);
+            return 0;
+        }
+        if (!is_tmp_pad_cave(orig_pad) || (now_ms() - wait_t0 >= 5000ULL))
+            break;
+        usleep(50000);
+    }
+    if (is_tmp_pad_cave(orig_pad)) {
+        L("own: GOT stuck in temporary .text cave 0x%llx; aborting to avoid chaining on loader",
+          (unsigned long long)orig_pad);
         return 0;
     }
 
@@ -1782,8 +1799,19 @@ static int install_hooks(void) {
 
     /* ---- 1) scePadReadState GOT hook ---- */
     uint64_t cur_got = 0;
-    if (!rd(got_addr, &cur_got, 8) || !is_pad_got_resolved(cur_got)) {
-        L("hook: scePadReadState GOT not resolved yet (cur=0x%llx); retrying",
+    uint64_t got_wait_t0 = now_ms();
+    for (;;) {
+        if (!rd(got_addr, &cur_got, 8) || !is_pad_got_resolved(cur_got)) {
+            L("hook: scePadReadState GOT not resolved yet (cur=0x%llx); retrying",
+              (unsigned long long)cur_got);
+            return 0;
+        }
+        if (!is_tmp_pad_cave(cur_got) || (now_ms() - got_wait_t0 >= 5000ULL))
+            break;
+        usleep(50000);
+    }
+    if (is_tmp_pad_cave(cur_got)) {
+        L("hook: GOT still in temporary .text cave 0x%llx; retrying cleanly",
           (unsigned long long)cur_got);
         return 0;
     }

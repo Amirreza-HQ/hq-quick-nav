@@ -2607,9 +2607,9 @@ int main(void) {
             }
             prev_open = is_open;
 
-            /* Only patch native GXT2 "Markers" prompts while Quick Nav is actually open
-             * (prevents rapid text-pointer flipping / contention on brief D-Pad Down taps). */
-            gxt_update(&gm, is_open, preset, tier_idx, edge_arrows, &cfg, t_loop);
+            /* Pre-arm native GXT2 "Markers" prompts on D-Pad Down press so Scaleform
+             * picks up the custom button hints before Quick Nav finishes fading in. */
+            gxt_update(&gm, (is_open || down_down), preset, tier_idx, edge_arrows, &cfg, t_loop);
 
             struct qnav_hud_blk hdiag;
             const struct qnav_hud_blk *hdp = NULL;

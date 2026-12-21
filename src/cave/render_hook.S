@@ -139,10 +139,11 @@ qnav_render_hook:
     /* Exact 1x draw per render frame: combine vp_rejects (+0xD8) and game_frame_id (+0xA8)
      * so we prevent alpha stacking while never freezing the wheel if vp_rejects stalls. */
     movl  0xD8(%r12), %eax          /* cur vp_rejects */
+    shll  $16, %eax                 /* keep vp_rejects & game_frame_id in separate bits */
     xorl  0xA8(%r12), %eax          /* mix game_frame_id */
     cmpl  %eax, 0xAC(%r12)          /* already drew for this epoch? */
     je    .Ldone
-    movl  %eax, 0xAC(%r12)          /* drawn_frame_id = vp_rejects ^ game_frame_id */
+    movl  %eax, 0xAC(%r12)          /* drawn_frame_id = (vp_rejects << 16) ^ game_frame_id */
     lock incl 0xDC(%r12)            /* draw_frames++ */
     jmp   .Ldraw_start
 

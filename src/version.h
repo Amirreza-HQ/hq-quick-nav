@@ -1,6 +1,6 @@
 #pragma once
 
-#define QNAV_VERSION          "1.0.8"
+#define QNAV_VERSION          "1.1.0"
 #define QNAV_LOCK_PORT        9199
 #define QNAV_HTTP_PORT        9198
 

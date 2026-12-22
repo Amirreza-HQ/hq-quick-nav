@@ -622,9 +622,9 @@ static int own_ensure(void) {
     }
     /* Block already-chosen slots so the finder never hands out the same bytes twice. */
     struct { uint64_t *rva; uint64_t want; size_t len; const char *name; } slots[3] = {
-        { &g_cave_pad_rva, want_pad, PAD_HOOK_LEN,    "pad"    },
+        { &g_cave_ren_rva, want_ren, RENDER_HOOK_LEN, "render" },  /* biggest first */
         { &g_cave_qn_rva,  want_qn,  QNAV_HOOK_LEN,   "qnav"   },
-        { &g_cave_ren_rva, want_ren, RENDER_HOOK_LEN, "render" },
+        { &g_cave_pad_rva, want_pad, PAD_HOOK_LEN,    "pad"    },
     };
     for (int i = 0; i < 3; i++) {
         if (slots[i].want && slots[i].want + slots[i].len <= QNAV_CA_HI) {
@@ -639,7 +639,18 @@ static int own_ensure(void) {
         } else {
             r = qnav_find_free_cave(area, slots[i].len, 0, 16);
             if (!r) r = qnav_find_free_cave(area, slots[i].len, 0, 8);
+            if (!r) r = qnav_find_free_cave(area, slots[i].len, 0, 2);
             if (!r) {
+                /* Diagnostic: dump zero runs >= 64 B so the layout can be analysed. */
+                size_t zi = 0;
+                while (zi < QNAV_CA_SPAN) {
+                    if (area[zi] != 0) { zi++; continue; }
+                    size_t zj = zi;
+                    while (zj < QNAV_CA_SPAN && area[zj] == 0) zj++;
+                    if (zj - zi >= 64)
+                        L("own: free run RVA 0x%llx +%u", (unsigned long long)(QNAV_CA_LO + zi), (unsigned)(zj - zi));
+                    zi = zj;
+                }
                 L("own: no free .text cave for %s hook (%u bytes)", slots[i].name, (unsigned)slots[i].len);
                 return 0;
             }

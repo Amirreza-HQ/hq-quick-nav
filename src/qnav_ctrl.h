@@ -12,13 +12,7 @@
 /* Dedicated 64 KiB RWX own memory block mapped after eboot.bin (0 bytes in .text / .bss!).
  * eboot.bin ends at 0xE7C8000; VI-Patch uses 0xE800000..0xE840000; 0xE900000..0xE910000 is
  * dedicated to HQ Quick Nav and sits well within x86-64 rel32 reach (+/-2 GiB). */
-/* v1.1.0 static layout: all data in the reserved eboot .bss tail (verified zero gap),
- * code in permanent .text padding caves. No runtime mmap, no temporary GOT trampolines. */
-#define QNAV_BSS_GXT_RVA        0xE7C7600ULL  /* 0x600..0x700 : GXT2 "Markers" buffer (256 B) */
-#define QNAV_BSS_CTRL_RVA       0xE7C7800ULL  /* 0x800..0xAA0 : struct qnav_ctrl (+ allowed bitset @ +0x100) */
-#define QNAV_BSS_BITSET_RVA     0xE7C7900ULL
-#define QNAV_BSS_HUD_RVA        0xE7C7AC0ULL  /* 0xAC0..0xF90 : struct qnav_hud_blk (0x4D0) */
-#define QNAV_OWN_RVA            0xE900000ULL  /* legacy (unused) */
+#define QNAV_OWN_RVA            0xE900000ULL
 #define QNAV_OWN_SZ             0x10000u   /* 64 KiB (4 x 16 KiB PS5 pages) */
 #define QNAV_OWN_PAD_OFF        0x0000ULL  /* 512 B: pad_hook */
 #define QNAV_OWN_QN_OFF         0x0200ULL  /* 1536 B: qnav_hook */
@@ -204,12 +198,7 @@ struct qnav_ctrl {
     uint64_t saved_filter_ptr; /* +0x78: original ctx->filter_ptr saved during ForEachBlip */
     struct qnav_filter_set allow_all_filter; /* +0x80..0x97 */
     uint64_t hud_addr;         /* +0x98: pointer to struct qnav_hud_blk (0 = disabled) */
-    uint32_t l2_edges;         /* +0xA0: monotonic rising-edge counter for L2 (from pad_hook.S) */
-    uint32_t r2_edges;         /* +0xA4: monotonic rising-edge counter for R2 (from pad_hook.S) */
-    uint8_t  l2_state;         /* +0xA8: latched L2 hysteresis state (0/1) */
-    uint8_t  r2_state;         /* +0xA9: latched R2 hysteresis state (0/1) */
-    uint8_t  padAA[2];         /* +0xAA..0xAB */
-    uint8_t  reservedAC[0x54]; /* +0xAC..0xFF */
+    uint8_t  reservedA0[0x60]; /* +0xA0..0xFF */
     uint8_t  allowed_bitset[QNAV_BITSET_BYTES]; /* +0x100..0x29F */
 };
 
@@ -238,10 +227,6 @@ _Static_assert(offsetof(struct qnav_ctrl, overlay_vanilla)  == 0x70, "overlay_va
 _Static_assert(offsetof(struct qnav_ctrl, saved_filter_ptr) == 0x78, "saved_filter_ptr");
 _Static_assert(offsetof(struct qnav_ctrl, allow_all_filter) == 0x80, "allow_all_filter");
 _Static_assert(offsetof(struct qnav_ctrl, hud_addr)         == 0x98, "hud_addr");
-_Static_assert(offsetof(struct qnav_ctrl, l2_edges)         == 0xA0, "l2_edges");
-_Static_assert(offsetof(struct qnav_ctrl, r2_edges)         == 0xA4, "r2_edges");
-_Static_assert(offsetof(struct qnav_ctrl, l2_state)         == 0xA8, "l2_state");
-_Static_assert(offsetof(struct qnav_ctrl, r2_state)         == 0xA9, "r2_state");
 _Static_assert(offsetof(struct qnav_ctrl, allowed_bitset)   == 0x100, "allowed_bitset");
 _Static_assert(offsetof(struct qnav_filter_set, is_blacklist) == 0x10, "is_blacklist");
 

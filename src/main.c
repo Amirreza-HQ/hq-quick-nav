@@ -872,7 +872,7 @@ static int own_ensure(void) {
     return 0;
 }
 
-static int wait_for_game_and_mvfg(time_t attach_sec) {
+static int wait_for_game_and_mvfg_inner(time_t attach_sec) {
     int got_ready = 0;
     for (int i = 0; i < 600; i++) {
         if (poll_stop_request()) return 0;
@@ -947,6 +947,45 @@ static int wait_for_game_and_mvfg(time_t attach_sec) {
         usleep(100000);
     }
     return 1;
+}
+
+/* With ps5-mvfg (no fgng): do not hook anything until the game world is really loaded and
+ * frame-gen has been running quietly for a while. Hooking during mvfg's own start-up /
+ * loading-screen phase crashed the game. fgng keeps its original (earlier) timing. */
+static int wait_for_game_and_mvfg(time_t attach_sec) {
+    if (!wait_for_game_and_mvfg_inner(attach_sec)) return 0;
+    if ((!g_mvfg_loader && !g_mvfg_auto) || g_fgng) return 1;
+
+    uint64_t t0 = now_ms();
+    uint64_t world_since = 0;
+    uint64_t last_got = 0;
+    uint64_t got_since = now_ms();
+    int logged = 0;
+    for (;;) {
+        if (poll_stop_request()) return 0;
+        int mv_l = 0, mv_a = 0, fg = 0;
+        if (find_game_pid(&mv_l, &mv_a, &fg) != g_pid) return 0;
+
+        uint64_t got = 0;
+        (void)rd(QNAV_GAME_BASE + QNAV_PAD_GOT_RVA, &got, 8);
+        if (got != last_got) { last_got = got; got_since = now_ms(); }
+
+        uint64_t qn_obj = 0;
+        int world = (rd(QNAV_GLOBAL_QN_CTRL, &qn_obj, 8) && qn_obj > 0x100000ULL);
+        if (world && !world_since) world_since = now_ms();
+        if (!world) world_since = 0;
+
+        if (!logged) {
+            L("attach: ps5-mvfg mode: waiting for loaded game world + stable hooks before attaching");
+            logged = 1;
+        }
+        /* world loaded >= 20 s, pad GOT unchanged >= 10 s */
+        if (world_since && now_ms() - world_since >= 20000ULL && now_ms() - got_since >= 10000ULL) {
+            L("attach: game world ready (waited %llu s); attaching", (unsigned long long)((now_ms() - t0) / 1000ULL));
+            return 1;
+        }
+        usleep(250000);
+    }
 }
 
 /* =========================================================================
